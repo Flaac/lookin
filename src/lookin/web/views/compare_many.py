@@ -49,6 +49,7 @@ class ManyCompare:
     def __init__(self, view):
         self.v = view
         self.picked = None          # experiment names, in the workspace's order; None = the default
+        self.baseline = None        # what the others are measured against; None = the first picked
         self.joined = None
         self.diff = None
         self.compared = None        # the names the shown results are for
@@ -70,6 +71,14 @@ class ManyCompare:
         chosen = set(self.picked)
         return [n for n in loaded if n in chosen]
 
+    def baseline_name(self) -> str | None:
+        names = self.names()
+        return self.baseline if self.baseline in names else (names[0] if names else None)
+
+    def set_baseline(self, name: str) -> None:
+        if name in self.names():
+            self.baseline = name
+
     def can_compare(self) -> bool:
         return self.state.dataset is not None and mc.MIN_EXPERIMENTS <= len(self.names()) <= mc.MAX_EXPERIMENTS
 
@@ -87,7 +96,9 @@ class ManyCompare:
         self._mark_if_changed()
 
     def _mark_if_changed(self) -> None:
-        if self.compared is not None and self.compared != self.names():
+        if self.compared is not None and (self.compared != self.names() or (
+                self.diff is not None and self.diff.against is not None
+                and self.diff.against["baseline"] != self.baseline_name())):
             self.stale_text = STALE_PICK
 
     def on_data_change(self) -> None:
@@ -95,6 +106,15 @@ class ManyCompare:
             self.stale_text = STALE_DATA
 
     def rename_experiment(self, old: str, new: str) -> None:
+        if self.baseline == old:
+            self.baseline = new
+        if self.diff is not None and self.diff.against is not None:
+            a = self.diff.against
+            if a["baseline"] == old:
+                a["baseline"] = new
+            for key in ("candidates", "best_share"):
+                if old in a[key]:
+                    a[key][new] = a[key].pop(old)
         if self.picked is not None:
             self.picked = [new if n == old else n for n in self.picked]
         if self.compared is not None:
@@ -115,6 +135,8 @@ class ManyCompare:
             joined = mc.build(self.state, names)
             self.v.set_progress("Counting the patterns...")
             diff = mc.compare(self.state, names, joined=joined)
+            self.v.set_progress("Resampling the crops against the baseline...")
+            diff.against = mc.against_baseline(joined, names, self.baseline_name())
         except Exception as ex:
             self.error = f"Error comparing experiments: {ex}"
             raise
@@ -150,6 +172,7 @@ class ManyCompare:
                   f'{len(picked)} of {len(loaded)} picked -- from {mc.MIN_EXPERIMENTS} to {mc.MAX_EXPERIMENTS}.</span>'
                   f'{h.button("First " + str(mc.MAX_EXPERIMENTS) if len(loaded) > mc.MAX_EXPERIMENTS else "All", act_attr=v.a("many_all", value=True), small=True, kind="ghost")}'
                   f'{h.button("None", act_attr=v.a("many_all", value=False), small=True, kind="ghost")}'
+                  f'{h.select([(n, n) for n in self.names()], self.baseline_name() or "", change=v.c("many_baseline"), label="Baseline", title="The experiment every other is measured against, with intervals") if self.names() else ""}'
                   f'{h.button("Compare", act_attr=v.a("many_compare"), kind="primary", icon_name="refresh", disabled=not self.can_compare())}'
                   f'</div>')
         progress = v.progress_html() if v.progress_text else ""
@@ -193,7 +216,47 @@ class ManyCompare:
     def _results_html(self) -> str:
         if self.diff is None:
             return ""
-        return self._experiments_section() + self._patterns_section() + self._shared_section() + self._classes_section()
+        return (self._against_section() + self._experiments_section() + self._patterns_section()
+                + self._shared_section() + self._classes_section())
+
+    def _against_section(self) -> str:
+        a = self.diff.against if self.diff is not None else None
+        if not a:
+            return ""
+        base = a["baseline"]
+
+        def delta(d) -> str:
+            if d is None or d.get("value") is None or d["value"] != d["value"]:
+                return "--"
+            low, high = d.get("low"), d.get("high")
+            sure = low is not None and high is not None and (low > 0 or high < 0)
+            color = (RIGHT_COLOR if d["value"] > 0 else WRONG_COLOR) if sure else "var(--muted)"
+            span = (f'<span class="muted small"> [{100 * low:+.1f}, {100 * high:+.1f}]</span>'
+                    if low is not None and high is not None else "")
+            return f'<span style="color:{color}">{100 * d["value"]:+.1f}</span>{span}'
+        rows = []
+        for name in self.diff.experiments:
+            best = a["best_share"].get(name)
+            best_txt = f"{100 * best:.0f}%" if best is not None and best == best else "--"
+            if name == base:
+                rows.append(f'<tr><td>{self._name_cell(name)} <span class="muted small">baseline</span></td>'
+                            f'<td class="num muted">--</td><td class="num muted">--</td><td class="num muted">--</td>'
+                            f'<td class="num muted">--</td><td class="num">{best_txt}</td></tr>')
+                continue
+            c = a["candidates"][name]
+            not_better = c["macro_f1"].get("p_not_positive")
+            rows.append(f'<tr><td>{self._name_cell(name)}</td><td class="num">{delta(c["accuracy"])}</td>'
+                        f'<td class="num">{delta(c["macro_f1"])}</td><td class="num">{delta(c["balanced_accuracy"])}</td>'
+                        f'<td class="num">{"--" if not_better is None or not_better != not_better else f"{100 * not_better:.0f}%"}</td>'
+                        f'<td class="num">{best_txt}</td></tr>')
+        table = (f'<table class="tbl compact"><thead><tr><th>Experiment</th><th class="num">Accuracy (pts)</th>'
+                 f'<th class="num">Macro F1 (pts)</th><th class="num">Balanced acc. (pts)</th>'
+                 f'<th class="num" title="Share of resamples where its macro F1 is not above the baseline\'s">Not better</th>'
+                 f'<th class="num" title="Share of resamples where it has the highest macro F1 of all">Best</th>'
+                 f'</tr></thead><tbody>{"".join(rows)}</tbody></table>')
+        return h.section(f"Against {base}", table, manual="several-experiments",
+                         sub=f"Changes in points with 95% intervals, every experiment on the same {a['resamples']} "
+                             f"resamples of the crops; colored when the interval excludes 0.")
 
     def _count_link(self, count: int, act_attr: str) -> str:
         if not count:
@@ -354,13 +417,15 @@ class ManyCompare:
     # ---- snapshots -----------------------------------------------------------------
 
     def view_state(self) -> dict:
-        return {"picked": list(self.picked) if self.picked is not None else None}
+        return {"picked": list(self.picked) if self.picked is not None else None, "baseline": self.baseline}
 
     def restore_view_state(self, state: dict) -> list:
+        loaded = set(self.state.experiments)
+        if isinstance(state.get("baseline"), str) and state["baseline"] in loaded:
+            self.baseline = state["baseline"]
         picked = state.get("picked")
         if not isinstance(picked, list):
             return []
-        loaded = set(self.state.experiments)
         gone = [n for n in picked if isinstance(n, str) and n not in loaded]
         self.picked = [n for n in picked if isinstance(n, str) and n in loaded]
         return [f"Compare: experiment(s) {', '.join(gone)} are not loaded."] if gone else []

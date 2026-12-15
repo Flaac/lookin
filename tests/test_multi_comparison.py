@@ -102,3 +102,14 @@ def test_refuses_too_few_or_unknown(state):
         mc.build(state, ["A"])
     with pytest.raises(KeyError):
         mc.build(state, ["A", "nope"])
+
+
+def test_against_a_baseline_on_shared_draws(state):
+    joined = mc.build(state, ["A", "B", "C"])
+    out = mc.against_baseline(joined, ["A", "B", "C"], "B", resamples=50)
+    assert out["baseline"] == "B" and set(out["candidates"]) == {"A", "C"}
+    assert out["candidates"]["A"]["accuracy"]["value"] == pytest.approx(0.0)      # 3/6 each
+    assert out["candidates"]["C"]["accuracy"]["value"] == pytest.approx(-1 / 6)
+    assert set(out["best_share"]) == {"A", "B", "C"} and sum(out["best_share"].values()) == pytest.approx(1.0)
+    with pytest.raises(ValueError, match="not among"):
+        mc.against_baseline(joined, ["A", "B", "C"], "Z")

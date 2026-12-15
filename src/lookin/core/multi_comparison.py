@@ -75,6 +75,8 @@ class MultiDiff:
     shared_errors: pd.DataFrame = field(default_factory=pd.DataFrame)
     # per true class: n, all_right, mixed, all_wrong, oracle -- worst first
     per_class: pd.DataFrame = field(default_factory=pd.DataFrame)
+    # Against one baseline (see against_baseline): None until asked for.
+    against: dict | None = None
 
     def pattern_for(self, right: list) -> str:
         return "".join("1" if r else "0" for r in right)
@@ -200,6 +202,33 @@ def compare(state, experiments: list, joined: pd.DataFrame | None = None) -> Mul
         diff.per_class = (per.reset_index().sort_values(["all_wrong_share", "n"], ascending=[False, False])
                           .reset_index(drop=True))
     return diff
+
+
+def against_baseline(joined: pd.DataFrame, experiments: list, baseline: str, resamples: int = 200,
+                     clusters=None, seed: int = 0) -> dict:
+    """Every other experiment against `baseline`, all of them scored on the
+    same resampled crops each time (uncertainty.multi_paired_bootstrap):
+    for each candidate and metric the change with its 95% interval and the
+    share of resamples where it is not better; and for every experiment,
+    baseline included, the share of resamples where it has the best macro
+    F1 -- how settled the ranking is."""
+    from lookin.core import uncertainty as un
+
+    if baseline not in experiments:
+        raise ValueError(f"The baseline {baseline!r} is not among the compared experiments.")
+    b = experiments.index(baseline)
+    labels = sorted(set(joined[COL_TRUE].dropna().astype(str))
+                    | {str(v) for i in range(len(experiments)) for v in joined[pred_col(i)].dropna()})
+    t = joined[COL_TRUE].astype(str).to_numpy()
+    # Keyed by position, not name: an experiment may well be called "baseline".
+    cands = {f"x{i}": joined[pred_col(i)].astype(str).to_numpy() for i in range(len(experiments)) if i != b}
+    raw = un.multi_paired_bootstrap(t, joined[pred_col(b)].astype(str).to_numpy(), cands, labels,
+                                    resamples=resamples, seed=seed, clusters=clusters)
+    name_of = {f"x{i}": n for i, n in enumerate(experiments)}
+    name_of["baseline"] = baseline
+    return {"baseline": baseline, "resamples": raw["resamples"], "best_metric": raw["best_metric"],
+            "candidates": {name_of[k]: v for k, v in raw["candidates"].items()},
+            "best_share": {name_of[k]: v for k, v in raw["best_share"].items()}}
 
 
 def rows_for_group(joined: pd.DataFrame, group: str) -> pd.DataFrame:

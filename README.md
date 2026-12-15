@@ -667,7 +667,7 @@ The model needs to support tool calling (and images, for the pictures).
 | `get_metrics` | the summary metrics of each experiment of a workspace |
 | `get_per_class` | per-class precision, recall, F1, AUC... worst classes first |
 | `get_confusions` | the most frequent (true -> predicted) mistakes |
-| `compare_experiments` | crops fixed and broken by a candidate, per-class changes |
+| `compare_experiments` | crops fixed and broken by a candidate, per-class changes; or several candidates against one baseline, on shared bootstrap draws |
 | `compare_several_experiments` | 2 to 8 experiments: crops right in all, wrong in all (the same way or not), right or wrong in one only, shared errors, the most frequent patterns |
 | `get_slices` | every experiment scored per slice of a metadata column, with intervals |
 | `get_calibration`, `get_confidence` | ECE, AURC, an operating point for a target accuracy, temperature; margin and entropy |
@@ -675,6 +675,7 @@ The model needs to support tool calling (and images, for the pictures).
 | `find_cleaning_candidates`, `find_similar` | the Cleaning tab's candidate search; nearest crops in embedding space |
 | `get_review`, `get_snapshot` | review versions and their counts; one saved view |
 | `search_mlflow_runs`, `list_mlflow_run_files` | runs on the configured MLflow servers; the CSVs a run logged |
+| `get_run_config` | for MLflow runs: the dataset CSV each recorded (and that file here, with its hash), the params about data and labels, results CSVs, checkpoints; which runs share a dataset |
 | `get_mlflow_run_links` | for MLflow run ids: the workspaces made from them, where TrainHub shows them, the link to a new workspace |
 | `get_notes` | the workspace's notes, as Markdown |
 | `compare_embedding_spaces`, `find_neighbours_across` | one model on several datasets: refused unless the prototypes match; how far apart the datasets sit (against the reference, or every pair), per class, the crops outside the reference; nearest crops in the other dataset |

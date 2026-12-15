@@ -1926,7 +1926,8 @@ def export_to_scope(workspace_id: str, experiment: str, pool: str, out_root: str
 
 
 def compare_several_experiments(workspace_id: str, experiments: list | None = None, crops: str = "",
-                                top: int = DEFAULT_TOP, offset: int = 0) -> dict:
+                                top: int = DEFAULT_TOP, offset: int = 0, baseline: str = "",
+                                resamples: int = 200) -> dict:
     """The Compare tab's "Several experiments": per crop, which experiments
     get it right; what every one gets right or wrong, what only one does,
     the shared errors, the classes all get wrong -- and, with `crops`, the
@@ -1973,6 +1974,9 @@ def compare_several_experiments(workspace_id: str, experiments: list | None = No
             shared_errors={a: {b: int(diff.shared_errors.loc[a, b]) for b in names} for a in names},
             per_class_worst_first=per_class,
         )
+        if baseline:
+            out["against_baseline"] = _against_out(mc.against_baseline(joined, names, _experiment_name(entry, baseline),
+                                                                       resamples=resamples))
         if crops:
             if crops in mc.GROUPS:
                 rows = mc.rows_for_group(joined, crops)
@@ -2001,3 +2005,143 @@ def list_run_selections() -> dict:
     from lookin.core.home_config import HomeConfig
 
     return {"selections": [{"name": s["name"], "runs": s["runs"]} for s in HomeConfig().selections]}
+
+
+def _against_out(a: dict) -> dict:
+    """multi_comparison.against_baseline as an answer: per candidate, each
+    metric's change with its interval and p_not_positive."""
+    return {"baseline": a["baseline"], "resamples": a["resamples"],
+            "candidates": {name: {m: {k: v[k] for k in ("value", "low", "high", "p_not_positive", "baseline", "candidate")
+                                      if k in v} for m, v in c.items()} for name, c in a["candidates"].items()},
+            "best_share": a["best_share"], "best_share_of": a["best_metric"],
+            "best_share_means": "share of resamples where each experiment, baseline included, has the highest "
+                                + a["best_metric"] + " -- how settled the ranking is"}
+
+
+def compare_candidates(workspace_id: str, baseline: str, candidates: list, where: str = "",
+                       resamples: int = 200, cluster_column: str = "") -> dict:
+    """Several candidates against one baseline, on the crops they all cover,
+    every model scored on the same resamples: intervals comparable across
+    candidates, the share of resamples each is best, and the noise across
+    repeated runs computed once."""
+    from lookin.core import uncertainty as un
+
+    with _lock:
+        entry = _entry(workspace_id)
+        state = entry.loaded.state
+        cols = state.dataset.columns
+        base = _experiment_name(entry, baseline)
+        cands = [n for n in dict.fromkeys(_experiment_name(entry, c) for c in candidates) if n != base]
+        if not cands:
+            raise ValueError("Give at least one candidate other than the baseline.")
+        if len(cands) + 1 > mc.MAX_EXPERIMENTS:
+            raise ValueError(f"At most {mc.MAX_EXPERIMENTS - 1} candidates.")
+        names = [base] + cands
+        joined = mc.build(state, names)
+        out = _context(entry, "compare")
+        if where:
+            keep = set(_frame(state, base, where=where)[cols.uuid_col].astype(str))
+            joined = joined[joined[cols.uuid_col].astype(str).isin(keep)].reset_index(drop=True)
+            out["warnings"].append(f"Restricted to the {len(joined):,} common crops where {where}.")
+        clusters = None
+        if cluster_column:
+            frame = state.dataset.df.set_index(cols.uuid_col)
+            if cluster_column not in frame:
+                raise ValueError(f"No column {cluster_column!r} in the dataset.")
+            clusters = frame[cluster_column].reindex(joined[cols.uuid_col]).to_numpy()
+        a = mc.against_baseline(joined, names, base, resamples=resamples, clusters=clusters)
+        values = {}
+        for name in state.experiments:
+            m = _metrics(entry, name)
+            values[name] = {k: getattr(m, k) for k in un.COUNT_METRICS}
+        spread = [s for s in un.replicate_spread(values, state.groups) if set(s["members"]) & set(names)]
+        floor = ({s["group"]: {"n_replicates": len(s["members"]), **{m: v["sd"] for m, v in s["metrics"].items()}}
+                  for s in spread} or None)
+        out.update(n_common=len(joined), **_against_out(a), noise_floor=floor,
+                   noise_floor_means=("the spread (sd) of each metric across the runs of an experiment group holding "
+                                      "one of these experiments: a change smaller than about twice it is within the "
+                                      "training noise, whatever its interval says") if floor else None)
+        return _clean(out)
+
+
+CHECKPOINT_SUFFIXES = (".ckpt", ".pt", ".pth", ".safetensors", ".onnx")
+# Params shown by default: the ones that say which data a run saw.
+RUN_PARAM_HINTS = ("csv", "dataset", "data", "label", "split", "class")
+
+
+def get_run_config(run_ids: list, server: str | None = None, params_matching: list | None = None,
+                   checkpoints: bool = True) -> dict:
+    """What a run was: its dataset CSV (the param the Home page reads it
+    from) and that file in the shared dataset folders if it is there,
+    the params about data and labels, the results CSVs and checkpoints it
+    logged, and where TrainHub shows it. With several runs, which of them
+    share a dataset."""
+    from lookin.core.datasets.index import DatasetIndex
+    from lookin.core.home_config import HomeConfig
+
+    ids = [str(r).strip() for r in run_ids or [] if str(r).strip()]
+    if not ids:
+        raise ValueError("Give at least one MLflow run id.")
+    uri = _server_for_run(server)
+    param_key = HomeConfig(fallback_uri=mlf.default_tracking_uri()).dataset_param
+    hints = [h.lower() for h in (params_matching or RUN_PARAM_HINTS)]
+    index = DatasetIndex.get()
+    index.ensure_scanned()
+    runs, problems = {}, {}
+    for run_id in ids:
+        try:
+            run = mlf.get_run(uri, run_id)
+        except mlf.MlflowError as ex:
+            problems[run_id] = str(ex)
+            continue
+        dataset = workspace_sources.dataset_of_run(run, param_key)
+        entry = {"run_name": run.run_name, "status": run.status, "experiment_id": run.experiment_id,
+                 "started": _ms_to_iso(run.start_time), "user": run.user, "git_commit": run.git_commit or None,
+                 "dataset_param": param_key, "dataset_csv": dataset or None}
+        if dataset:
+            found = index.find(dataset) or index.find(Path(dataset).name)
+            if found is not None:
+                prof_ = index.profile_of(found.path)
+                entry["dataset_here"] = {"path": found.path, "relative_path": found.relative(),
+                                         "content_hash": (prof_ or {}).get("hash") or index.hash_of(found.path) or None,
+                                         "rows": (prof_ or {}).get("rows"),
+                                         "same_path": found.path == dataset,
+                                         "open_url": links.dataset_link(found.path)}
+            else:
+                entry["dataset_here"] = None
+        else:
+            entry["warnings"] = [f"The run has no {param_key!r} param: which CSV it used is not recorded where Lookin "
+                                 f"reads it (the Home page's dataset param setting)."]
+        entry["params"] = {k: v for k, v in sorted((run.params or {}).items())
+                           if any(h in k.lower() for h in hints)}
+        entry["params_total"] = len(run.params or {})
+        try:
+            csvs, npzs = mlf.list_csv_and_npz_artifacts(uri, run_id)
+            entry["results_csvs"] = [a.path for a in csvs]
+            entry["npz"] = [a.path for a in npzs]
+            if checkpoints:
+                found_ck = mlf.list_artifacts_by_suffix(uri, run_id, CHECKPOINT_SUFFIXES)
+                ck = [a.path for files in found_ck.values() for a in files]
+                entry["checkpoint_artifacts"] = ck
+        except mlf.MlflowError as ex:
+            entry["artifacts_error"] = str(ex)
+        trainhub = _trainhub_links(run_id)
+        entry["trainhub"] = trainhub
+        if checkpoints:
+            entry["has_checkpoint"] = bool(entry.get("checkpoint_artifacts")) or any(
+                t.get("kind") == "checkpoint_run" for t in trainhub)
+        runs[run_id] = entry
+    out = {"server": uri, "runs": runs}
+    if problems:
+        out["not_found"] = problems
+    if len(runs) > 1:
+        by_data: dict = {}
+        for run_id, e in runs.items():
+            here = e.get("dataset_here") or {}
+            key = here.get("content_hash") or e.get("dataset_csv") or "(not recorded)"
+            by_data.setdefault(key, []).append(run_id)
+        out["runs_by_dataset"] = [{"dataset": k, "runs": v} for k, v in by_data.items()]
+        out["runs_by_dataset_means"] = ("runs grouped by the content hash of their dataset CSV when the file is in the "
+                                        "shared folders, else by the CSV path the run recorded: one group means the "
+                                        "same dataset file -- the evaluated rows also depend on each run's split")
+    return _clean(out)

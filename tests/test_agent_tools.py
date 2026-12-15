@@ -226,3 +226,38 @@ def test_an_experiment_is_found_by_prefix_or_run_id_when_unambiguous(workspace):
     out = tools.get_metrics(workspace.id)
     sets = {r["experiment"]: r["crop_set"] for r in out["experiments"]}
     assert sets["baseline"] == sets["better"] and sets["baseline"].startswith(str(out["experiments"][0]["n_samples"]))
+
+
+def test_several_candidates_against_one_baseline(workspace):
+    out = tools.compare_candidates(workspace.id, "baseline", ["better", "baseline"], resamples=50)
+    assert out["baseline"] == "baseline" and list(out["candidates"]) == ["better"]
+    assert set(out["best_share"]) == {"baseline", "better"}
+    assert "accuracy" in out["candidates"]["better"] and out["n_common"] > 0
+    several = tools.compare_several_experiments(workspace.id, ["baseline", "better"], baseline="better", resamples=50)
+    assert several["against_baseline"]["baseline"] == "better"
+    with pytest.raises(ValueError, match="at least one candidate"):
+        tools.compare_candidates(workspace.id, "baseline", ["baseline"])
+    json.dumps(out)
+
+
+def test_get_run_config_says_which_dataset_each_run_used(library_root, monkeypatch):
+    from lookin.core.home_config import HomeConfig
+
+    HomeConfig(fallback_uri="http://mlflow.lan:5000").save()
+    key = "datamodule/configs/database/csv_path"
+    runs = {"r1": "/data/A.csv", "r2": "/data/A.csv", "r3": "/data/B.csv"}
+    monkeypatch.setattr(mlf, "get_run", lambda uri, run_id: mlf.Run(
+        run_id=run_id, run_name=f"run {run_id}", status="FINISHED", start_time=None,
+        params={key: runs[run_id], "model/label_column": "fine_label", "optim/lr": "0.1"}))
+    monkeypatch.setattr(mlf, "list_csv_and_npz_artifacts",
+                        lambda uri, run_id: ([mlf.ArtifactFile("eval/results.csv", 9)], []))
+    monkeypatch.setattr(mlf, "list_artifacts_by_suffix",
+                        lambda uri, run_id, suffixes: {".ckpt": [mlf.ArtifactFile("ckpt/best.ckpt", 1)]} if run_id == "r1" else {})
+    monkeypatch.setattr(tools, "_trainhub_links", lambda run_id: [])
+    out = tools.get_run_config(["r1", "r2", "r3"])
+    r1 = out["runs"]["r1"]
+    assert r1["dataset_csv"] == "/data/A.csv" and r1["params"] == {key: "/data/A.csv", "model/label_column": "fine_label"}
+    assert r1["has_checkpoint"] and not out["runs"]["r2"]["has_checkpoint"]
+    assert r1["results_csvs"] == ["eval/results.csv"]
+    groups = {tuple(g["runs"]) for g in out["runs_by_dataset"]}
+    assert groups == {("r1", "r2"), ("r3",)}

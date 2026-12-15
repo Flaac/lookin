@@ -289,6 +289,28 @@ PAGES = (
                 "to the class whose voters are the most confident in total). It is a first idea of what a "
                 "plain ensemble of these models would do."
             ),
+            Heading("Against a baseline, with intervals"),
+            Para(
+                "One experiment is the baseline. For every other one the table gives its change in accuracy, "
+                "macro F1 and balanced accuracy, in points, with a 95% interval from a paired bootstrap: the "
+                "crops are drawn again with replacement a few hundred times, and on each draw *every* "
+                "experiment is scored on the same crops. The intervals of the candidates are then comparable "
+                "with each other -- separate comparisons, each with its own draws, are not. A change is "
+                "colored when its interval excludes 0."
+            ),
+            Para(
+                "\"Not better\" is the share of draws where the candidate's macro F1 is not above the "
+                "baseline's (a one-sided bootstrap p-value). \"Best\" is the share of draws where an "
+                "experiment, the baseline included, has the highest macro F1 of all: 95% says the ranking is "
+                "settled on these crops, 40% / 35% / 25% says it is not."
+            ),
+            Callout(CALLOUT_PITFALL, "The crops, not the training", (
+                Para(
+                    "The intervals measure the noise of which crops happen to be in the test set. A second "
+                    "training of the same model would also move the numbers; the spread across the runs of an "
+                    "experiment group measures that, and the uncertainty panel of the Metrics tab shows it."
+                ),
+            )),
             Heading("Shared errors"),
             Para(
                 "The square table counts, for every pair of experiments, the crops both get wrong; its "

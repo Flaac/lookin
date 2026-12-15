@@ -421,6 +421,11 @@ class CompareView(RebuildView):
             self.many.check(name, bool(value))
             self.refresh()
 
+    def on_many_baseline(self, value: str = "", **_):
+        self.many.set_baseline(value)
+        self.many._mark_if_changed()
+        self.refresh()
+
     def on_many_all(self, value=True, **_):
         self.many.pick_all(value in (True, "true", "1", 1))
         self.refresh()

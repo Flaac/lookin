@@ -174,6 +174,10 @@ def _run_picture(tool, *args, **kwargs) -> list:
     return [_json(answer), Image(data=png, format="png")]
 
 
+def _refuse(message: str):
+    raise ValueError(message)
+
+
 def _no_save_in_read_only(save_to: str) -> None:
     if save_to and _read_only:
         from mcp.server.mcpserver.exceptions import ToolError
@@ -258,7 +262,8 @@ def get_confusions(workspace_id: WorkspaceId, experiment: OneOrMany = "", experi
 def compare_experiments(
     workspace_id: WorkspaceId,
     baseline: Annotated[str, Field(description="Name of the reference experiment.")],
-    candidate: Annotated[str, Field(description="Name of the experiment compared against the baseline.")],
+    candidate: Annotated[str, Field(description=(
+        "Name of the experiment compared against the baseline. Leave empty and use `candidates` for several."))] = "",
     top: Top = agent_tools.DEFAULT_TOP,
     offset: Offset = 0,
     where: Where = "",
@@ -268,6 +273,12 @@ def compare_experiments(
     cluster_column: Annotated[str, Field(description=(
         "Optional dataset column whose rows are not independent (an image, a sequence, a site): resample whole "
         "groups of it, which widens the intervals honestly."))] = "",
+    candidates: Annotated[list[str] | None, Field(description=(
+        "Several experiments to compare with the baseline at once (up to 7): every one is scored on the same "
+        "resampled crops, so their intervals can be compared with each other -- separate calls cannot. Returns, "
+        "per candidate and metric, the change with its 95% interval and p_not_positive, the share of resamples "
+        "where each experiment (baseline included) has the best macro F1, and the noise floor once. Takes "
+        "where, resamples and cluster_column; the per-class and crop details need one candidate."))] = None,
     sort: Annotated[str, Field(description=(
         "Order of per_class_change: churn (fixes + regressions, default: a class with 50 fixed and 50 broken "
         "has net 0 but changed most), net (|fixes - regressions|), regressions or fixes."))] = "churn",
@@ -283,6 +294,11 @@ def compare_experiments(
     noise_floor (the spread of each metric across the runs of an experiment group holding either one, when
     such repeated runs exist); and a verdict: within_sampling_noise, resolved_sampling_only,
     below_noise_floor or resolved (verdict_means explains it). `where` restricts to a subset of crops."""
+    if candidates:
+        return _run(agent_tools.compare_candidates, workspace_id, baseline, candidates=list(candidates), where=where,
+                    resamples=resamples, cluster_column=cluster_column)
+    if not candidate:
+        return _run(_refuse, "Give a candidate, or several with `candidates`.")
     return _run(agent_tools.compare_experiments_detailed, workspace_id, baseline, candidate, top, offset, where,
                 significance, resamples, cluster_column, sort)
 
@@ -297,6 +313,10 @@ def compare_several_experiments(
         "pattern such as '101' (one character per experiment, 1 = right). Most confident first."))] = "",
     top: Top = agent_tools.DEFAULT_TOP,
     offset: Offset = 0,
+    baseline: Annotated[str, Field(description=(
+        "Optional: one of the experiments to measure the others against, all on the same resampled crops "
+        "(as compare_experiments with candidates): adds against_baseline."))] = "",
+    resamples: Annotated[int, Field(description="With baseline: bootstrap resamples.", ge=20, le=5000)] = 200,
 ) -> str:
     """Compare 2 to 8 experiments of a workspace crop by crop, on the crops they all cover: what they have in
     common and where they part. Returns the four groups (right in all; right in some; wrong in all, same
@@ -306,7 +326,7 @@ def compare_several_experiments(
     experiment, 1 = right: an UpSet plot as data), the shared errors of every pair, and the classes they all
     get wrong most often. For two experiments, compare_experiments says more (intervals, a verdict)."""
     return _run(agent_tools.compare_several_experiments, workspace_id, experiments=experiments, crops=crops,
-                top=top, offset=offset)
+                top=top, offset=offset, baseline=baseline, resamples=resamples)
 
 
 def get_slices(
@@ -548,6 +568,26 @@ def get_mlflow_run_links(
     each with a link), and the link that offers to put the run in a new workspace. The MLflow run id is
     the only link between the two tools: no tag is needed."""
     return _run(agent_tools.get_mlflow_run_links, run_ids)
+
+
+def get_run_config(
+    run_ids: Annotated[list[str], Field(description="MLflow run ids (one or several).")],
+    server: Annotated[str | None, Field(description="Tracking URI; omit when one server is configured.")] = None,
+    params_matching: Annotated[list[str] | None, Field(description=(
+        "Return the params whose name contains one of these (case ignored). Omit for the params about data: "
+        "csv, dataset, data, label, split, class."))] = None,
+    checkpoints: Annotated[bool, Field(description=(
+        "Also look for checkpoint files among the run's artifacts (.ckpt, .pt, .pth, .safetensors, .onnx) -- a "
+        "walk of its artifact tree, slower on large runs."))] = True,
+) -> str:
+    """What one or several MLflow runs were trained or evaluated on, from MLflow itself (the authority, not a
+    config file on disk): the dataset CSV the run recorded (in the param the Home page reads it from) and, when
+    that file is in the shared dataset folders, its content hash and rows; the params about data and labels;
+    the results CSVs and .npz it logged; its checkpoint artifacts and has_checkpoint; where TrainHub shows it.
+    With several runs, runs_by_dataset groups the runs that used the same dataset file -- "do these two runs
+    have the same test data?"."""
+    return _run(agent_tools.get_run_config, run_ids, server=server, params_matching=params_matching,
+                checkpoints=checkpoints)
 
 
 def list_mlflow_run_files(
@@ -1547,7 +1587,7 @@ READ_TOOLS = (
     list_workspaces, get_workspace, get_dataset_summary, get_column_stats, get_metrics, get_per_class,
     get_confusions, compare_experiments, compare_several_experiments, get_slices, get_calibration, get_confidence, tune_decision_rule,
     get_examples,
-    find_cleaning_candidates, find_similar, get_review, get_snapshot, search_mlflow_runs, list_mlflow_run_files,
+    find_cleaning_candidates, find_similar, get_review, get_snapshot, search_mlflow_runs, list_mlflow_run_files, get_run_config,
     get_mlflow_run_links, plot_chart, make_mosaic, get_notes,
     compare_embedding_spaces, find_neighbours_across, plot_embedding_comparison, get_class_separability,
     list_saved_views,
@@ -1570,7 +1610,7 @@ WRITE_TOOLS = (
 TOOLS = READ_TOOLS + WRITE_TOOLS
 DESTRUCTIVE_TOOLS = (delete_workspace, delete_snapshot, remove_experiment, undo_review_batch, delete_saved_view)
 # The tools that reach outside Lookin, to the MLflow and TrainHub servers the user configured.
-OPEN_WORLD_TOOLS = (search_mlflow_runs, list_mlflow_run_files, get_mlflow_run_links, add_mlflow_run,
+OPEN_WORLD_TOOLS = (search_mlflow_runs, list_mlflow_run_files, get_run_config, get_mlflow_run_links, add_mlflow_run,
                     add_run_selection, download_workspace)
 
 

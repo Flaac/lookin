@@ -806,6 +806,15 @@ def test_compare_several_experiments(example):
         html = render.render_view(s, "compare")
     assert "failed to render" not in html
     assert "Patterns: who gets each crop right" in html and "Shared errors" in html
+    assert "Against baseline" in html and diff.against["baseline"] == "baseline"
+    # "again" is "baseline" read again: no change at all, on every draw
+    assert diff.against["candidates"]["again"]["accuracy"]["value"] == 0
+    act(lambda: compare.on_many_baseline(value="resnet"))
+    assert "Experiments changed" in compare.many.stale_html()
+    act(compare.on_many_compare)
+    assert compare.many.diff.against["baseline"] == "resnet"
+    with RequestScope(s):
+        assert "Against resnet" in render.render_view(s, "compare")
     with RequestScope(s):
         compare.on_many_pattern(pattern=diff.patterns.iloc[0]["pattern"])
         compare.on_many_group(group="mixed")
@@ -815,6 +824,7 @@ def test_compare_several_experiments(example):
     assert "Experiments changed" in compare.many.stale_html()
     captured = s.view_state.capture()[vs.VIEWS][vs.COMPARE]
     assert captured["mode"] == "many" and captured["many"]["picked"] == ["baseline", "resnet"]
+    assert captured["many"]["baseline"] == "resnet"
     compare.mode, compare.many.picked = "two", None
     with RequestScope(s):
         compare.restore_view_state(captured)
