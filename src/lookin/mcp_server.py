@@ -48,10 +48,12 @@ label, metadata columns) plus the experiments (model runs, each a results CSV of
 evaluated on it. Workspaces sit in named groups on Lookin's Home page.
 
 Typical reading: list_workspaces, then get_metrics on a workspace to compare its experiments, then
-drill down with get_per_class, get_confusions, get_slices, get_calibration, compare_experiments,
+drill down with get_per_class, get_confusions, get_slices, get_calibration, compare_experiments
+(two experiments), compare_several_experiments (up to 8: what they share, where they part),
 get_examples or find_cleaning_candidates. plot_chart and make_mosaic return pictures; generate_report
 writes a whole report. Typical building: create_workspace (with its dataset), then add_experiment
-(a local results CSV) or search_mlflow_runs + add_mlflow_run.
+(a local results CSV) or search_mlflow_runs + add_mlflow_run; add_run_selection adds a selection of runs
+the user saved (list_run_selections).
 
 Decision rule: tune_decision_rule finds one bias per class to add to an experiment's log-scores
 before the argmax (favouring rare classes while every crop keeps exactly one class), fitted on the
@@ -274,6 +276,28 @@ def compare_experiments(
     below_noise_floor or resolved (verdict_means explains it). `where` restricts to a subset of crops."""
     return _run(agent_tools.compare_experiments_detailed, workspace_id, baseline, candidate, top, offset, where,
                 significance, resamples, cluster_column, sort)
+
+
+def compare_several_experiments(
+    workspace_id: WorkspaceId,
+    experiments: Annotated[list[str] | None, Field(description=(
+        "2 to 8 experiment names, in the order the patterns are written. Omit for the workspace's first 8."))] = None,
+    crops: Annotated[str, Field(description=(
+        "Optional: also list the crops of one group -- all_right, mixed, all_wrong_same (every experiment wrong "
+        "and all predicting the same class: the likeliest labelling errors), all_wrong_split -- or of one "
+        "pattern such as '101' (one character per experiment, 1 = right). Most confident first."))] = "",
+    top: Top = agent_tools.DEFAULT_TOP,
+    offset: Offset = 0,
+) -> str:
+    """Compare 2 to 8 experiments of a workspace crop by crop, on the crops they all cover: what they have in
+    common and where they part. Returns the four groups (right in all; right in some; wrong in all, same
+    class; wrong in all, different classes), per experiment its accuracy and the crops only it gets right
+    (what it brings) and only it gets wrong (what it costs), the share at least one gets right (the ceiling
+    of a perfect pick among them) beside the plurality vote, the most frequent patterns (one character per
+    experiment, 1 = right: an UpSet plot as data), the shared errors of every pair, and the classes they all
+    get wrong most often. For two experiments, compare_experiments says more (intervals, a verdict)."""
+    return _run(agent_tools.compare_several_experiments, workspace_id, experiments=experiments, crops=crops,
+                top=top, offset=offset)
 
 
 def get_slices(
@@ -870,6 +894,25 @@ def add_mlflow_run(
     return _run(actions.add_mlflow_run, workspace_id, run_id, server, csv_path, name, download, group)
 
 
+def list_run_selections() -> str:
+    """The MLflow run selections the user saved under a name in Lookin's runs dialog -- typically reference
+    runs added to many workspaces: each with its runs (server, run id, CSV when only one of the run's CSVs
+    is meant). add_run_selection adds one to a workspace."""
+    return _run(agent_tools.list_run_selections)
+
+
+def add_run_selection(
+    workspace_id: WorkspaceId,
+    selection: Annotated[str, Field(description="A saved selection's name, as list_run_selections gives it.")],
+    download: Annotated[bool, Field(description="Fetch the files now.")] = True,
+    group: Annotated[str, Field(description=(
+        "Optional experiment group to put them in: an existing group's id or name, or a new name."))] = "",
+) -> str:
+    """Add every run of a saved selection to a workspace, as add_mlflow_run does for each. A run that cannot
+    be added (several CSVs and none chosen, another dataset) is listed under problems; the others are added."""
+    return _run(actions.add_run_selection, workspace_id, selection=selection, download=download, group=group)
+
+
 def remove_experiment(workspace_id: WorkspaceId, name: ExperimentName) -> str:
     """Take an experiment out of a workspace. Its files are not deleted."""
     return _run(actions.remove_experiment, workspace_id, name)
@@ -1462,18 +1505,18 @@ def write_note(
 
 READ_TOOLS = (
     list_workspaces, get_workspace, get_dataset_summary, get_column_stats, get_metrics, get_per_class,
-    get_confusions, compare_experiments, get_slices, get_calibration, get_confidence, tune_decision_rule,
+    get_confusions, compare_experiments, compare_several_experiments, get_slices, get_calibration, get_confidence, tune_decision_rule,
     get_examples,
     find_cleaning_candidates, find_similar, get_review, get_snapshot, search_mlflow_runs, list_mlflow_run_files,
     get_mlflow_run_links, plot_chart, make_mosaic, get_notes,
     compare_embedding_spaces, find_neighbours_across, plot_embedding_comparison, get_class_separability,
     list_saved_views,
     list_datasets, get_dataset, get_dataset_stats, compare_datasets, find_dataset_issues, get_dataset_rows,
-    evaluate, get_metric_uncertainty, list_notes, read_note, check_scope_export,
+    evaluate, get_metric_uncertainty, list_notes, read_note, check_scope_export, list_run_selections,
 )
 WRITE_TOOLS = (
     generate_report, create_workspace, update_workspace, duplicate_workspace, delete_workspace, rename_group,
-    add_experiment, add_mlflow_run, remove_experiment, rename_experiment, set_experiment_color,
+    add_experiment, add_mlflow_run, add_run_selection, remove_experiment, rename_experiment, set_experiment_color,
     apply_decision_rule, revert_decision_rule,
     create_experiment_group, set_experiment_group, rename_experiment_group, set_experiment_group_color,
     delete_experiment_group, show_experiment_groups, group_experiments_by_run,
@@ -1487,7 +1530,7 @@ TOOLS = READ_TOOLS + WRITE_TOOLS
 DESTRUCTIVE_TOOLS = (delete_workspace, delete_snapshot, remove_experiment, undo_review_batch, delete_saved_view)
 # The tools that reach outside Lookin, to the MLflow and TrainHub servers the user configured.
 OPEN_WORLD_TOOLS = (search_mlflow_runs, list_mlflow_run_files, get_mlflow_run_links, add_mlflow_run,
-                    download_workspace)
+                    add_run_selection, download_workspace)
 
 
 def build_server(read_only: bool = False):

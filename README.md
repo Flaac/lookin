@@ -657,6 +657,7 @@ The model needs to support tool calling (and images, for the pictures).
 | `get_per_class` | per-class precision, recall, F1, AUC... worst classes first |
 | `get_confusions` | the most frequent (true -> predicted) mistakes |
 | `compare_experiments` | crops fixed and broken by a candidate, per-class changes |
+| `compare_several_experiments` | 2 to 8 experiments: crops right in all, wrong in all (the same way or not), right or wrong in one only, shared errors, the most frequent patterns |
 | `get_slices` | every experiment scored per slice of a metadata column, with intervals |
 | `get_calibration`, `get_confidence` | ECE, AURC, an operating point for a target accuracy, temperature; margin and entropy |
 | `get_examples` | individual crops, filtered by label, prediction or a query on the metadata |
@@ -686,7 +687,8 @@ writes the Metrics tab's HTML, PowerPoint or Markdown report.
 **Changing the library** -- `create_workspace` (the dataset's columns are
 guessed as on the Sources tab), `update_workspace` (and its Home group),
 `duplicate_workspace`, `delete_workspace`, `rename_group`; `add_experiment`
-(a local results CSV), `add_mlflow_run`, `download_workspace`,
+(a local results CSV), `add_mlflow_run`, `add_run_selection` (a selection of
+runs saved in the runs dialog; `list_run_selections` lists them), `download_workspace`,
 `remove_experiment`, `rename_experiment`, `set_experiment_color`;
 `set_dataset_filter` (the Filter tab); `create_snapshot`, `update_snapshot`,
 `delete_snapshot`; `export_workspace`, `import_workspace`;

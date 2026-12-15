@@ -16,6 +16,7 @@ full table, with its filters, columns and selection, is the All runs window
 """
 from __future__ import annotations
 
+import re
 import threading
 import time
 import traceback
@@ -24,12 +25,13 @@ from pathlib import Path
 from urllib.parse import quote
 
 from lookin.core import board as bd
+from lookin.core import home_config as hc
 from lookin.core import library as lib
 from lookin.core import mlflow_cache
 from lookin.core import mlflow_client as mlf
 from lookin.core import workspace_sources as wss
 from lookin.core.trainhub_links import TrainhubIndex
-from lookin.web.home_model import csv_key, parse_key, run_key, workspace_color
+from lookin.web.home_model import csv_key, parse_key, run_key, selection_keys, workspace_color
 from lookin.web import html as h
 from lookin.web.home_index import HomeIndex, hash_dataset_later
 from lookin.web.mlflow_hub import MlflowHub
@@ -48,6 +50,8 @@ STATUS_DOT = {"FINISHED": "var(--ok)", "RUNNING": "var(--acc)", "SCHEDULED": "va
               "FAILED": "var(--err)", "KILLED": "var(--warn-dot)"}
 # Group-by options: keys compared in code, labels shown (see CLAUDE.md).
 GROUP_BY = (("group", "Group"), ("dataset", "Dataset"), ("tag", "Tag"), ("none", "Nothing"))
+# Order inside each group: keys from core/home_config.py, labels shown.
+SORT_BY = ((hc.SORT_OPENED, "Last opened"), (hc.SORT_CREATED, "Newest created"), (hc.SORT_NAME, "Name"))
 QUICK = (("pinned", "Pinned"), ("week", "This week"), ("download", "To download"))
 DOWNLOAD_STATE = {
     wss.DOWNLOAD_ALL: ("var(--ok)", "On disk"),
@@ -82,6 +86,12 @@ def _when(stamp: str) -> str:
     if delta < timedelta(days=7):
         return f"{delta.days} days ago"
     return t.strftime("%b %d, %Y") if t.year != datetime.now().year else t.strftime("%b %d")
+
+
+def _natural(text: str) -> list:
+    """A sort key that puts "run 2" before "run 10", case ignored."""
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part)
+            for part in re.split(r"(\d+)", text.casefold()) if part]
 
 
 def _ms_when(ms) -> str:
@@ -247,7 +257,7 @@ class HomeView(View):
             out = []
             for index, (column, items) in enumerate(bd.layout(board, self.workspaces)):
                 out.append((column["id"], column["name"], workspace_color(column["id"]),
-                            self._newest_first([w for w in items if self._matches(w)]), len(items), True))
+                            self._sorted([w for w in items if self._matches(w)]), len(items), True))
             return out
         buckets: dict = {}
         for w in self.workspaces:
@@ -261,18 +271,32 @@ class HomeView(View):
                 keys = ["All workspaces"]
             for k in keys:
                 buckets.setdefault(k, []).append(w)
-        return [(f"{self.group_by}:{k}", k, workspace_color(k), self._newest_first(items), len(items), False)
+        return [(f"{self.group_by}:{k}", k, workspace_color(k), self._sorted(items), len(items), False)
                 for k, items in sorted(buckets.items(), key=lambda kv: kv[0].lower())]
 
-    def _newest_first(self, items: list) -> list:
-        """Most recent on top, by the date the 'Opened' column shows (last
-        opened here, else last written)."""
+    @property
+    def sort_by(self) -> str:
+        return self.hub.config.workspace_sort
+
+    def _stamp(self, w) -> str:
+        """The date the last column shows: the creation date when sorting by
+        it, else when it was last opened here (else last written)."""
+        if self.sort_by == hc.SORT_CREATED:
+            return str(w.created_at or w.updated_at or "")
+        return str(self.index.last_opened(w.id) or w.updated_at or "")
+
+    def _sorted(self, items: list) -> list:
+        """The workspaces of one group in the order Home's "Sort" says:
+        newest first by the last column's date, or by name. A workspace with
+        no date (made by an older Lookin) goes last."""
+        if self.sort_by == hc.SORT_NAME:
+            return sorted(items, key=lambda w: _natural(w.label()))
+
         def stamp(w) -> float:
-            text = str(self.index.last_opened(w.id) or w.updated_at or "")
             try:
-                t = datetime.fromisoformat(text.replace("Z", "+00:00"))
+                t = datetime.fromisoformat(self._stamp(w).replace("Z", "+00:00"))
             except ValueError:
-                return 0.0
+                return float("-inf")
             return (t if t.tzinfo is not None else t.astimezone()).timestamp()
         return sorted(items, key=stamp, reverse=True)
 
@@ -286,12 +310,14 @@ class HomeView(View):
                    f'{h.text_input(self.ws_filter, input_=self.i("ws_filter"), type_="search", placeholder="Filter…", width="180px")}'
                    f'{chips}<span class="sp"></span>'
                    f'{h.select(GROUP_BY, self.group_by, change=self.c("group_by"), label="Group by")}'
+                   f'{h.select(SORT_BY, self.sort_by, change=self.c("sort_by"), label="Sort")}'
                    f'{h.button("Collapse all", act_attr=self.a("collapse_all"), small=True)}'
                    f'{h.button("Expand all", act_attr=self.a("expand_all"), small=True)}'
                    f'{h.button("New group", act_attr=self.a("new_group"), small=True, icon_name="plus") if self.group_by == "group" else ""}'
                    f'</div>')
+        when = "Created" if self.sort_by == hc.SORT_CREATED else "Opened"
         head = ('<thead><tr><th style="width:22px"></th><th>Name</th><th>Dataset</th><th>Experiments</th>'
-                '<th class="num">Snap.</th><th>Files</th><th style="text-align:right">Opened</th><th style="width:60px"></th></tr></thead>')
+                f'<th class="num">Snap.</th><th>Files</th><th style="text-align:right">{when}</th><th style="width:60px"></th></tr></thead>')
         bodies = []
         for gid, name, color, items, gtotal, is_column in groups:
             bodies.append(self._group_tbody(gid, name, color, items, gtotal, is_column))
@@ -390,7 +416,7 @@ class HomeView(View):
             files = f'<span class="row-nw small" style="color:var(--muted)">{h.dot(color, size=6)}{h.e(label)}{dl}</span>'
         dataset = Path(w.mount.dataset_path).name if w.mount.dataset_path else "no dataset yet"
         exps = ", ".join(e.name for e in w.mount.experiments) or "—"
-        opened = _when(self.index.last_opened(w.id) or w.updated_at)
+        opened = _when(self._stamp(w))
         missing = info.missing
         if missing:
             name_link = (f'<button type="button" class="ws-name btn-link" style="border:0;background:none;padding:0;font:inherit;font-weight:500;cursor:pointer;color:var(--ink)"'
@@ -413,6 +439,7 @@ class HomeView(View):
             ("Rename…", self.a("rename", id=w.id), "edit", False),
             ("Duplicate…", self.a("duplicate", id=w.id), "copy", False),
             ("Unfavourite" if self.index.is_favorite(w.id) else "Favourite", self.a("fav", id=w.id), "star", False),
+            *self._selection_items(w),
             ("Details, export, snapshots…", self.a("details", id=w.id), "save", False),
             "hr",
             ("Delete…", self.a("delete", id=w.id), "trash", True),
@@ -434,6 +461,22 @@ class HomeView(View):
         if expanded:
             detail = f'<tr class="ws-detail"><td colspan="8">{self._ws_detail(w)}</td></tr>'
         return tr + detail
+
+    def _selection_items(self, w) -> list:
+        """'Add <selection>' for each saved run selection (the runs dialog's
+        Saved selections), under a separator."""
+        sels = self.hub.config.selections
+        if not sels:
+            return []
+        return ["hr"] + [(f"Add {s['name']} ({len(s['runs'])})", self.a("add_selection", id=w.id, name=s["name"]),
+                          "plus", False) for s in sels] + ["hr"]
+
+    def on_add_selection(self, id: str = "", name: str = "", **_):  # noqa: A002
+        ws = self._ws(id)
+        sel = self.hub.config.selection(name)
+        if ws is None or sel is None:
+            return
+        self.add_keys(ws, selection_keys(sel), group_name=name)
 
     def _ws_detail(self, w) -> str:
         present = self.index.info_of(w).present
@@ -595,6 +638,10 @@ class HomeView(View):
     def on_group_by(self, value: str = "group", **_):
         self.group_by = value if value in dict(GROUP_BY) else "group"
         self.collapsed = set()
+        self.refresh()
+
+    def on_sort_by(self, value: str = "", **_):
+        self.hub.config.set_workspace_sort(value)
         self.refresh()
 
     def on_toggle_group(self, group: str = "", **_):
@@ -880,7 +927,7 @@ class HomeView(View):
             server = hub.servers.get(uri)
             if server is None:
                 continue
-            if server.needs_listing(run_id):
+            if server.needs_listing(run_id) or server.needs_run(run_id):
                 pending.append((server, run_id))
         if pending:
             self.s.toast(f"Listing the artifacts of {len(pending)} run(s)...", "neutral")
@@ -895,7 +942,7 @@ class HomeView(View):
 
             for server, run_id in pending:
                 server.artifacts.pop(run_id, None)
-                hub.fetch_artifacts(server, run_id, then=one_done)
+                hub.prepare_run(server, run_id, then=one_done)
             return
         direct, ambiguous, problems = [], [], []
         for key in keys:
@@ -903,6 +950,9 @@ class HomeView(View):
             server = hub.servers.get(uri)
             run = server.run_by_id(run_id) if server else None
             if run is None:
+                if server is not None:
+                    why = server.run_errors.get(run_id) or "not found"
+                    problems.append(f"Run {run_id} on {server.name}: {why}")
                 continue
             entry = server.artifacts.get(run_id, {})
             if "error" in entry:

@@ -26,13 +26,26 @@ The shape, with every key optional::
       "columns": [{"key": "params.backbone", "label": "backbone"},
                   {"key": "metrics.val_acc"}],
       "parallel_requests": 4,
-      "trainhub_url": "http://trainhub.lab:8420"
+      "trainhub_url": "http://trainhub.lab:8420",
+      "workspace_sort": "opened",
+      "selections": [
+        {"name": "Reference runs",
+         "runs": [{"uri": "http://mlflow.lab:5000", "run_id": "...", "csv": "", "name": "..."}]}
+      ]
     }
 
 "grouping" is how the runs dialog groups the experiments it adds
 (core/experiment_groups.py): "by_run" puts the checkpoints of one run
 added together in one group, "none" groups nothing, "one" puts everything
 added at once in one new group.
+
+"workspace_sort" is the order of the workspaces inside each group of the
+Home page (WORKSPACE_SORTS): "opened" (most recently opened first),
+"created" (newest first) or "name".
+
+"selections" are named sets of MLflow runs (or single CSVs of a run, when
+"csv" is given) saved from the runs dialog, so that runs added to many
+workspaces are picked once rather than one by one every time.
 
 "trainhub_url" is the TrainHub server whose runs, checkpoints and
 inferences get a badge next to the experiments made from the same MLflow
@@ -79,6 +92,13 @@ DEFAULT_PARALLEL_REQUESTS = 4
 MAX_PARALLEL_REQUESTS = 16
 MLFLOW_DEFAULT_EXPERIMENT = "Default"
 
+# The order of the workspaces inside each Home group. Keys compared in code
+# and stored in the file (see CLAUDE.md); the labels live in the view.
+SORT_OPENED = "opened"
+SORT_CREATED = "created"
+SORT_NAME = "name"
+WORKSPACE_SORTS = (SORT_OPENED, SORT_CREATED, SORT_NAME)
+
 
 def _log(msg: str) -> None:
     print(f"[lookin] {msg}", flush=True)
@@ -100,6 +120,8 @@ def default_config(tracking_uri: str = "") -> dict:
         "columns": [],
         "parallel_requests": DEFAULT_PARALLEL_REQUESTS,
         "trainhub_url": "",
+        "workspace_sort": SORT_OPENED,
+        "selections": [],
     }
 
 
@@ -164,12 +186,41 @@ def normalize(raw) -> dict:
                 entry["label"] = str(c["label"])
             columns.append(entry)
     cfg["columns"] = columns
+    if raw.get("workspace_sort") in WORKSPACE_SORTS:
+        cfg["workspace_sort"] = raw["workspace_sort"]
+    cfg["selections"] = _selections(raw.get("selections"))
     try:
         cfg["parallel_requests"] = max(1, min(MAX_PARALLEL_REQUESTS, int(raw.get("parallel_requests",
                                                                              DEFAULT_PARALLEL_REQUESTS))))
     except (TypeError, ValueError):
         pass
     return cfg
+
+
+def _selection_run(raw) -> Optional[dict]:
+    if not isinstance(raw, dict) or not str(raw.get("run_id", "")).strip():
+        return None
+    return {"uri": normalize_uri(str(raw.get("uri", ""))), "run_id": str(raw["run_id"]).strip(),
+            "csv": str(raw.get("csv") or ""), "name": str(raw.get("name") or "")}
+
+
+def _selections(raw) -> list:
+    """Named run selections; one per name (the last wins), runs without an
+    id dropped, and a selection left with no run dropped with them."""
+    out: dict = {}
+    for entry in raw if isinstance(raw, list) else []:
+        if not isinstance(entry, dict) or not str(entry.get("name", "")).strip():
+            continue
+        runs, seen = [], set()
+        for r in entry.get("runs") or []:
+            run = _selection_run(r)
+            if run and (run["uri"], run["run_id"], run["csv"]) not in seen:
+                seen.add((run["uri"], run["run_id"], run["csv"]))
+                runs.append(run)
+        if runs:
+            name = str(entry["name"]).strip()
+            out[name] = {"name": name, "runs": runs}
+    return list(out.values())
 
 
 def _mutator(method):
@@ -422,6 +473,57 @@ class HomeConfig:
         url = normalize_uri(url)
         self.data["trainhub_url"] = url if url.lower().startswith(("http://", "https://")) else ""
         self.save()
+
+
+    # ---- the Home page's workspaces ----------------------------------------
+
+    @property
+    def workspace_sort(self) -> str:
+        value = self.data.get("workspace_sort", SORT_OPENED)
+        return value if value in WORKSPACE_SORTS else SORT_OPENED
+
+    @_mutator
+    def set_workspace_sort(self, value: str) -> None:
+        if value in WORKSPACE_SORTS and self.data.get("workspace_sort") != value:
+            self.data["workspace_sort"] = value
+            self.save()
+
+    # ---- saved run selections ------------------------------------------------
+
+    @property
+    def selections(self) -> list:
+        return self.data["selections"]
+
+    def selection(self, name: str) -> Optional[dict]:
+        return next((s for s in self.selections if s["name"] == name), None)
+
+    @_mutator
+    def save_selection(self, name: str, runs: list) -> bool:
+        """Save (or replace) a selection. `runs` are {"uri", "run_id",
+        "csv", "name"} dicts; "csv" empty for the whole run."""
+        name = (name or "").strip()
+        fresh = _selections([{"name": name, "runs": runs}])
+        if not fresh:
+            return False
+        self.data["selections"] = [s for s in self.selections if s["name"] != name] + fresh
+        return self.save()
+
+    @_mutator
+    def delete_selection(self, name: str) -> bool:
+        kept = [s for s in self.selections if s["name"] != name]
+        if len(kept) == len(self.selections):
+            return False
+        self.data["selections"] = kept
+        return self.save()
+
+    @_mutator
+    def rename_selection(self, name: str, new_name: str) -> bool:
+        new_name = (new_name or "").strip()
+        entry = self.selection(name)
+        if entry is None or not new_name or (new_name != name and self.selection(new_name) is not None):
+            return False
+        entry["name"] = new_name
+        return self.save()
 
 
 def column_label(column: dict) -> str:

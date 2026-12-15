@@ -194,3 +194,26 @@ def test_the_endpoint_serves_tools_next_to_the_ui(workspace, tmp_path):
 
         # The UI is still what / serves.
         assert client.get("/").status_code == 200
+
+
+def test_compare_several_experiments(workspace):
+    out = tools.compare_several_experiments(workspace.id, ["baseline", "better"], crops="01")
+    assert out["experiments"] == ["baseline", "better"]
+    assert sum(out["groups"].values()) == out["n_common"]
+    only = {r["experiment"]: r for r in out["per_experiment"]}
+    assert only["better"]["only_it_right"] == 1 and only["baseline"]["only_it_right"] == 1
+    assert [c["uuid"] for c in out["crops"]] == ["f"]
+    assert out["crops"][0]["predictions"]["better"]["predicted_label"] == "bird"
+    with pytest.raises(ValueError, match="crops must be"):
+        tools.compare_several_experiments(workspace.id, ["baseline", "better"], crops="0101")
+    json.dumps(out)
+
+
+def test_run_selections_are_listed_and_unknown_ones_refused(workspace):
+    from lookin.core import agent_actions as actions
+    from lookin.core.home_config import HomeConfig
+
+    HomeConfig().save_selection("Refs", [{"uri": "http://a:5000", "run_id": "r1", "csv": ""}])
+    assert [s["name"] for s in tools.list_run_selections()["selections"]] == ["Refs"]
+    with pytest.raises(ValueError, match="No saved selection 'nope'. Saved selections: Refs"):
+        actions.add_run_selection(workspace.id, "nope")

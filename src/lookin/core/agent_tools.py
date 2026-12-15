@@ -49,6 +49,7 @@ from lookin.core import experiment_groups
 from lookin.core import library as lib
 from lookin.core import links
 from lookin.core import mlflow_client as mlf
+from lookin.core import multi_comparison as mc
 from lookin.core import slices as sl
 from lookin.core import workspace_sources
 from lookin.core.embedding_analysis import nearest_neighbours
@@ -1887,3 +1888,81 @@ def export_to_scope(workspace_id: str, experiment: str, pool: str, out_root: str
             raise ValueError("Nothing was written. " + " ".join(plan.blocking))
         result = de.write_export(plan)
         return _scope_out(entry, plan, result)
+
+
+def compare_several_experiments(workspace_id: str, experiments: list | None = None, crops: str = "",
+                                top: int = DEFAULT_TOP, offset: int = 0) -> dict:
+    """The Compare tab's "Several experiments": per crop, which experiments
+    get it right; what every one gets right or wrong, what only one does,
+    the shared errors, the classes all get wrong -- and, with `crops`, the
+    crops of one group or pattern."""
+    with _lock:
+        entry = _entry(workspace_id)
+        state = entry.loaded.state
+        if state.dataset is None:
+            raise ValueError("This workspace has no dataset loaded.")
+        if experiments:
+            names = [_experiment_name(entry, n) for n in dict.fromkeys(experiments)]
+        else:
+            names = list(state.experiments)[:mc.MAX_EXPERIMENTS]
+        joined = mc.build(state, names)
+        diff = mc.compare(state, names, joined=joined)
+        cols = state.dataset.columns
+        out = _context(entry, "compare")
+        if not experiments and len(state.experiments) > mc.MAX_EXPERIMENTS:
+            out["warnings"].append(f"The workspace has {len(state.experiments)} experiments; the first "
+                                   f"{mc.MAX_EXPERIMENTS} are compared. Name them with `experiments`.")
+        if diff.n_excluded:
+            out["warnings"].append(f"{diff.n_excluded:,} crop(s) are covered by some experiments only and left "
+                                   f"out: everything here is on the {diff.n_common:,} every experiment covers.")
+        n = len(names)
+        patterns = []
+        for r in diff.patterns.head(_top(top)).itertuples():
+            patterns.append({"pattern": r.pattern, "right_in": [names[i] for i, ch in enumerate(r.pattern) if ch == "1"],
+                             "n": int(r.count), "share": float(r.share)})
+        per_class = [{"label": r.label, "n": int(r.n), "all_right": int(r.all_right), "mixed": int(r.mixed),
+                      "all_wrong": int(r.all_wrong), "at_least_one_right": float(r.oracle)}
+                     for r in diff.per_class.head(_top(top)).itertuples()]
+        out.update(
+            experiments=names, n_common=diff.n_common,
+            pattern_means=("one character per experiment, in the order of `experiments`: 1 = right, 0 = wrong"),
+            groups=diff.groups,
+            groups_mean={mc.GROUP_ALL_RIGHT: "every experiment right", mc.GROUP_MIXED: "some right, some wrong",
+                         mc.GROUP_ALL_WRONG_SAME: "every experiment wrong, all predicting the same class -- "
+                                                  "the likeliest labelling errors",
+                         mc.GROUP_ALL_WRONG_SPLIT: "every experiment wrong, in different ways"},
+            per_experiment=[{"experiment": name, "accuracy": diff.accuracy[name], "only_it_right": diff.only_right[name],
+                             "only_it_wrong": diff.only_wrong[name]} for name in names],
+            at_least_one_right=diff.oracle_accuracy, plurality_vote_accuracy=diff.majority_accuracy,
+            patterns=patterns, n_patterns=len(diff.patterns),
+            shared_errors={a: {b: int(diff.shared_errors.loc[a, b]) for b in names} for a in names},
+            per_class_worst_first=per_class,
+        )
+        if crops:
+            if crops in mc.GROUPS:
+                rows = mc.rows_for_group(joined, crops)
+            elif len(crops) == n and set(crops) <= {"0", "1"}:
+                rows = mc.rows_for_pattern(joined, crops)
+            else:
+                raise ValueError(f"crops must be one of {', '.join(mc.GROUPS)} or a pattern of {n} characters "
+                                 f"0/1 (one per experiment, 1 = right); got {crops!r}.")
+            offset = max(0, int(offset or 0))
+            page = rows.iloc[offset: offset + _top(top)]
+            items = []
+            for _, r in page.iterrows():
+                items.append({"uuid": r[cols.uuid_col], "label": r[mc.COL_TRUE], "crop": r[cols.crop_col],
+                              "predictions": {name: {"predicted_label": r[mc.pred_col(i)],
+                                                     "confidence": r[mc.score_col(i)]} for i, name in enumerate(names)},
+                              "plurality_vote": r[mc.COL_MAJORITY],
+                              "open_url": links.link(entry.loaded.workspace.id, crop=str(r[cols.uuid_col]))})
+            out.update(crops_of=crops, n_crops=len(rows), offset=offset,
+                       next_offset=offset + len(items) if offset + len(items) < len(rows) else None, crops=items)
+        return _clean(out)
+
+
+def list_run_selections() -> dict:
+    """The MLflow run selections saved in the runs dialog (personal,
+    home_view.json)."""
+    from lookin.core.home_config import HomeConfig
+
+    return {"selections": [{"name": s["name"], "runs": s["runs"]} for s in HomeConfig().selections]}

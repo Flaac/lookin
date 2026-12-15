@@ -231,4 +231,79 @@ PAGES = (
         see_also=("summary-table", "roc-auc", "risk-coverage", "fixes-regressions"),
         keywords=("group", "groups", "checkpoint", "checkpoints", "run", "legend", "color", "colour", "series"),
     ),
+    ManualPage(
+        id="several-experiments",
+        title="Several experiments: what they share, where they part",
+        summary=(
+            "Two to eight experiments scored on the same crops: for each crop, which of them get it right. "
+            "Counting the crops per pattern says which crops are hard for every model, which ones only one "
+            "model gets right, and how far a perfect pick among the models could go."
+        ),
+        shown_in="Compare tab (\"Several experiments\")",
+        blocks=(
+            Heading("The pattern of a crop"),
+            Para(
+                "With N experiments, a crop's pattern is one character per experiment, in the order they are "
+                "listed: 1 when that experiment predicts the crop's label, 0 when it does not. With three "
+                "experiments, 101 is a crop the first and the third get right and the second gets wrong. "
+                "There are at most 2^N patterns; the table lists the most frequent first, a filled dot for "
+                "right and a ring for wrong -- an UpSet plot as a table, which stays readable where a Venn "
+                "diagram stops past three sets."
+            ),
+            Heading("The four groups"),
+            Table(
+                headers=("Group", "Every experiment", "Read as"),
+                rows=(
+                    ("Right in all", "right", "the shared floor"),
+                    ("Right in some", "some right, some wrong", "where the models differ"),
+                    ("Wrong in all, same class", "wrong, all predicting the same class",
+                     "the likeliest labelling errors"),
+                    ("Wrong in all, different classes", "wrong, predicting different classes",
+                     "genuinely hard or ambiguous crops"),
+                ),
+                weights=(3, 3, 3),
+            ),
+            Callout(CALLOUT_TIP, "Wrong in all, the same way", (
+                Para(
+                    "When independently trained models all make the same mistake on a crop, the model is "
+                    "rarely the problem: the label often is. These crops are the first to review."
+                ),
+            )),
+            Heading("What each experiment brings"),
+            Para(
+                "\"Only it right\" counts the crops one experiment gets right and every other one gets wrong: "
+                "what it brings to the set. \"Only it wrong\" counts the reverse: what it costs. Two "
+                "experiments with the same accuracy can differ entirely here."
+            ),
+            Equation(
+                r"\mathrm{at\ least\ one\ right} = \frac{|\{i : \exists m,\ \hat{y}_{m,i} = y_i\}|}{N}",
+                where=(
+                    (r"\hat{y}_{m,i}", "the class experiment m predicts for crop i"),
+                    (r"y_i", "the crop's label"),
+                    (r"N", "crops every experiment covers"),
+                ),
+                note="The ceiling of a perfect pick among the experiments, crop by crop -- no real ensemble reaches it.",
+            ),
+            Para(
+                "Beside it, the plurality vote: each crop gets the class most experiments predict (a tie goes "
+                "to the class whose voters are the most confident in total). It is a first idea of what a "
+                "plain ensemble of these models would do."
+            ),
+            Heading("Shared errors"),
+            Para(
+                "The square table counts, for every pair of experiments, the crops both get wrong; its "
+                "diagonal is each experiment's own errors. Two models whose errors mostly coincide add "
+                "little to each other; two whose errors barely overlap are the pair worth combining."
+            ),
+            Callout(CALLOUT_PITFALL, "Only the crops every experiment scored", (
+                Para(
+                    "Like the two-experiment comparison, every number is computed on the crops all the "
+                    "experiments cover; the others are counted and reported, never mixed in."
+                ),
+            )),
+        ),
+        see_also=("fixes-regressions", "per-class-change"),
+        keywords=("several", "many", "multi", "upset", "venn", "pattern", "oracle", "ensemble", "vote",
+                  "shared errors", "label error"),
+    ),
 )
