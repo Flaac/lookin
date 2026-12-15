@@ -514,6 +514,16 @@ files of the workspaces people keep going back to. The budget is
 `lookin web --cache-mb 4000` sets it for one run. A file changed on disk is
 always read again.
 
+The files downloaded from MLflow (`~/.cache/lookin/mlflow_artifacts/`) may
+take 10 GB of disk by default. The same *Cache* chip changes it (kept as
+`download_cache_gb`; `lookin web --download-cache-gb 50` for one run):
+past it, whole runs are deleted, the least recently used first, and
+downloaded again the next time a workspace needs them -- which takes their
+server being reachable. A run of a workspace open in a tab, or being
+downloaded, is never deleted, so the cache can stay over its limit until
+it is closed. The MCP endpoint's downloads delete nothing: the next
+download from the page, or the next start, brings the cache back under.
+
 **Duplicate...** in a workspace's menu on Home copies it -- dataset,
 experiments and snapshots -- under a new id, right below the original;
 changing one never changes the other.

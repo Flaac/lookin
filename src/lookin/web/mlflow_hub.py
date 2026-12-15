@@ -252,6 +252,9 @@ class MlflowHub:
                     self.config.reload()
                     from lookin.core import file_cache
                     file_cache.apply_setting(self.config.file_cache_mb)
+                    from lookin.core import mlflow_cache
+                    mlflow_cache.apply_limit_setting(self.config.download_cache_gb)
+                    mlflow_cache.trim_in_background()
                     self.sync_servers()
                     self.refresh()
                     continue

@@ -29,6 +29,7 @@ The shape, with every key optional::
       "trainhub_url": "http://trainhub.lab:8420",
       "workspace_sort": "opened",
       "file_cache_mb": 5120,
+      "download_cache_gb": 50,
       "selections": [
         {"name": "Reference runs",
          "runs": [{"uri": "http://mlflow.lab:5000", "run_id": "...", "csv": "", "name": "..."}]}
@@ -47,6 +48,11 @@ Home page (WORKSPACE_SORTS): "opened" (most recently opened first),
 "file_cache_mb" is how much memory the files Lookin read last may keep
 (core/file_cache.py), in MB; absent for the default, 0 to keep none.
 `lookin web --cache-mb` wins over it.
+
+"download_cache_gb" is how much disk the files downloaded from MLflow may
+take (core/mlflow_cache.py), in GB; absent for the default, 10 GB. Past it, the runs
+used least recently are deleted, except those of an open workspace.
+`lookin web --download-cache-gb` wins over it.
 
 "selections" are named sets of MLflow runs (or single CSVs of a run, when
 "csv" is given) saved from the runs dialog, so that runs added to many
@@ -127,6 +133,7 @@ def default_config(tracking_uri: str = "") -> dict:
         "trainhub_url": "",
         "workspace_sort": SORT_OPENED,
         "file_cache_mb": None,
+        "download_cache_gb": None,
         "selections": [],
     }
 
@@ -198,6 +205,11 @@ def normalize(raw) -> dict:
     try:
         if raw.get("file_cache_mb") is not None:
             cfg["file_cache_mb"] = max(0, int(raw["file_cache_mb"]))
+    except (TypeError, ValueError):
+        pass
+    try:
+        if raw.get("download_cache_gb") is not None:
+            cfg["download_cache_gb"] = max(0.0, float(raw["download_cache_gb"]))
     except (TypeError, ValueError):
         pass
     try:
@@ -511,6 +523,18 @@ class HomeConfig:
         value = None if mb is None else max(0, int(mb))
         if self.data.get("file_cache_mb") != value:
             self.data["file_cache_mb"] = value
+            self.save()
+
+    @property
+    def download_cache_gb(self):
+        """GB the MLflow downloads may take on disk, or None for no limit."""
+        return self.data.get("download_cache_gb")
+
+    @_mutator
+    def set_download_cache_gb(self, gb) -> None:
+        value = None if gb is None else max(0.0, float(gb))
+        if self.data.get("download_cache_gb") != value:
+            self.data["download_cache_gb"] = value
             self.save()
 
     # ---- saved run selections ------------------------------------------------

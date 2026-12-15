@@ -62,6 +62,10 @@ def borrowing():
         _borrowing.reset(token)
 
 
+def is_borrowing() -> bool:
+    return _borrowing.get()
+
+
 def _log(msg: str) -> None:
     print(f"[lookin] {msg}", flush=True)
 

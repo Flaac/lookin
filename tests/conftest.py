@@ -115,3 +115,16 @@ def _empty_file_cache():
     FileCache.get().clear()
     yield
     FileCache.get().clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_download_limit():
+    """No test inherits another's download cache limit or open-workspace
+    provider (core/mlflow_cache.py keeps them for the process)."""
+    from lookin.core import mlflow_cache
+
+    def reset():
+        mlflow_cache._limit_gb, mlflow_cache._limit_forced, mlflow_cache._in_use = None, False, None
+    reset()
+    yield
+    reset()

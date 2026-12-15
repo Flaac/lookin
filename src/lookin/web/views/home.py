@@ -99,6 +99,14 @@ def _mb(mb) -> str:
     return f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{mb:,.0f} MB"
 
 
+# A number field takes whole numbers only unless told otherwise.
+DECIMAL_FIELD = ' min="0" step="any"'
+
+
+def _gb(gb) -> str:
+    return f"{gb:g} GB"
+
+
 def _ms_when(ms) -> str:
     if not ms:
         return ""
@@ -650,10 +658,12 @@ class HomeView(View):
         st = fc.FileCache.get().stats()
         if not st["budget_mb"]:
             return h.button("Cache off", act_attr=self.a("file_cache"), small=True, cls="chip",
-                            title="Files are read again every time a workspace is loaded. Click to set a cache.")
+                            title="Files are read again every time a workspace is loaded. Click to set a cache, "
+                                  "or to limit the disk the MLflow downloads take.")
         tip = (f"Files read last, kept in memory so that going back to a workspace does not read them again: "
                f"{st['files']} file(s), {st['used_mb']:,.0f} of {st['budget_mb']:,} MB. "
-               f"{st['hits']} read(s) served from memory, {st['saved_s']:,.0f}s of reading saved. Click to change it.")
+               f"{st['hits']} read(s) served from memory, {st['saved_s']:,.0f}s of reading saved. "
+               f"Click to change it, or to limit the disk the MLflow downloads take.")
         return (f'<button type="button" class="chip"{self.a("file_cache")} title="{h.e(tip)}">'
                 f'{h.icon("save", 12)}Cache {_mb(st["used_mb"])} / {_mb(st["budget_mb"])}</button>')
 
@@ -871,6 +881,8 @@ class HomeView(View):
             try:
                 fetched, errors = wss.download(ws, progress)
                 lib.update_workspace(ws.path, wss.point_at_cache)
+                # What was just fetched stays, the workspace being about to open.
+                mlflow_cache.trim(keep={e.mlflow_run_id for e in ws.mount.experiments if e.mlflow_run_id})
             except Exception as ex:  # noqa: BLE001
                 traceback.print_exc()
                 fetched, errors = 0, [str(ex)]
@@ -1277,10 +1289,11 @@ class PickCsvsDialog(Dialog):
 
 
 class FileCacheDialog(Dialog):
-    """How much memory the files read last may keep (core/file_cache.py)."""
+    """How much memory the files read last may keep (core/file_cache.py),
+    and how much disk the MLflow downloads may take (core/mlflow_cache.py)."""
 
-    width = 520
-    title = "File cache"
+    width = 560
+    title = "Caches"
 
     def __init__(self, home: HomeView):
         super().__init__()
@@ -1295,37 +1308,68 @@ class FileCacheDialog(Dialog):
         note = ("Set by `lookin web --cache-mb` when this server was started: a change here is saved but "
                 "applies at the next start without that option." if st["forced"] else
                 f"Empty for the default ({fc.default_mb():,} MB on this machine), 0 to keep nothing.")
-        lines = (f'<p class="small">The dataset and results CSVs and the embeddings files read last stay in memory, '
+        lines = (f'<div class="subhead">Memory</div>'
+                 f'<p class="small">The dataset and results CSVs and the embeddings files read last stay in memory, '
                  f'so going back to a workspace does not read them again. A file changed on disk is always read '
                  f'again. One cache for the whole server: every tab and every person on it.</p>'
                  f'<p class="small mono">{st["files"]} file(s) · {st["used_mb"]:,.0f} of {st["budget_mb"]:,} MB used · '
                  f'{st["hits"]} read(s) from memory, {st["misses"]} from disk · {st["saved_s"]:,.0f}s of reading saved</p>')
+        disk = mlflow_cache.usage()
+        gb_setting = self.home.hub.config.download_cache_gb
+        limit = disk["limit_gb"]
+        gb_value = limit if disk["forced"] else gb_setting
+        used = f'{disk["runs"]} run(s) · {h.human_size(disk["bytes"])}'
+        used += f" of {_gb(limit)} used" if limit is not None else " · no limit"
+        over = ""
+        if limit is not None and disk["bytes"] > limit * mlflow_cache.GB:
+            over = (" · over the limit: what is left is open in a tab or being downloaded, "
+                    "and goes once it is not")
+        gb_note = ("Set by `lookin web --download-cache-gb` when this server was started: a change here is saved "
+                   "but applies at the next start without that option." if disk["forced"] else
+                   f"Empty for the default ({_gb(mlflow_cache.DEFAULT_GB)}), 0 to keep only what is open. "
+                   "A smaller limit applies at once.")
+        downloads = (f'<div class="subhead">Downloads</div>'
+                     f'<p class="small">The files downloaded from MLflow stay on this machine\'s disk '
+                     f'({h.e(str(mlflow_cache.artifacts_dir()))}). Past the limit, the runs used least recently are '
+                     f'deleted -- never those of a workspace open in a tab -- and downloaded again when a workspace '
+                     f'needs them, which takes the server being reachable.</p>'
+                     f'<p class="small mono">{h.e(used)}{h.e(over)}</p>')
         error = f'<div class="small" style="color:var(--err-ink)">{h.e(self.error)}</div>' if self.error else ""
         return (f'{lines}<form class="form-col" id="{self.id}-f"{self.submit("save")}>'
                 f'{h.text_input("" if setting is None else value, name="mb", label="Memory for the cache (MB)", type_="number", width="160px", autofocus=True)}'
-                f'<p class="muted small">{h.e(note)}</p>{error}</form>')
+                f'<p class="muted small">{h.e(note)}</p>'
+                f'{downloads}'
+                f'{h.text_input("" if gb_value is None else f"{gb_value:g}", name="gb", label="Disk for the downloads (GB)", type_="number", width="160px", extra=DECIMAL_FIELD)}'
+                f'<p class="muted small">{h.e(gb_note)}</p>{error}</form>')
 
     def footer(self) -> str:
-        return (h.button("Empty it now", act_attr=self.a("clear"), icon_name="trash")
+        return (h.button("Empty the memory now", act_attr=self.a("clear"), icon_name="trash")
                 + '<span class="sp"></span>' + h.button("Close", act_attr=self.a("close"))
                 + f'<button type="submit" form="{self.id}-f" class="btn btn-primary"><span>Save</span></button>')
 
-    def on_save(self, mb: str = "", **_):
-        text = str(mb or "").strip()
+    def on_save(self, mb: str = "", gb: str = "", **_):
+        text, gb_text = str(mb or "").strip(), str(gb or "").strip()
         try:
             value = None if not text else int(float(text))
         except ValueError:
-            self.error = "A number of MB, or empty for the default."
-            self.refresh()
-            return
-        if value is not None and value < 0:
-            self.error = "0 or more."
-            self.refresh()
-            return
+            return self._refuse("A number of MB for the memory, or empty for the default.")
+        try:
+            gb_value = None if not gb_text else float(gb_text)
+        except ValueError:
+            return self._refuse("A number of GB for the downloads, or empty for the default.")
+        if (value is not None and value < 0) or (gb_value is not None and gb_value < 0):
+            return self._refuse("0 or more.")
         self.home.hub.config.set_file_cache_mb(value)
         fc.apply_setting(value)
+        self.home.hub.config.set_download_cache_gb(gb_value)
+        mlflow_cache.apply_limit_setting(gb_value)
+        mlflow_cache.trim_in_background()
         self.close()
         self.home.refresh()
+
+    def _refuse(self, message: str) -> None:
+        self.error = message
+        self.refresh()
 
     def on_clear(self, **_):
         fc.FileCache.get().clear()

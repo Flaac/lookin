@@ -738,6 +738,9 @@ class RunsDialog(Dialog):
                 session.toast(f"Loaded {loaded} experiment(s) from MLflow"
                               + (f", grouped in {', '.join(g.name for g in made)}." if made else "."), "ok")
             session.push({"dirty": ["*"]})
+            # The tab is open on these runs (its paths protect them), and
+            # those that failed to load are kept too, for another try.
+            mlflow_cache.trim(keep={c.run.run_id for c in candidates})
 
         threading.Thread(target=work, daemon=True).start()
 

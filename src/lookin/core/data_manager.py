@@ -153,7 +153,10 @@ def _read_csv_chunks(path: str, progress_cb: Optional[ProgressCallback] = None,
                      dtype: Optional[dict] = None, **read_kwargs) -> pd.DataFrame:
     """The CSV as a frame -- from the file cache (core/file_cache.py) when
     this file, unchanged, was read with the same options before."""
+    from lookin.core import mlflow_cache
     from lookin.core.file_cache import FileCache, options_key
+
+    mlflow_cache.mark_used(path)
 
     def on_hit(df):
         if progress_cb is not None:
@@ -302,8 +305,10 @@ def argmax_ignoring_nan(scores: np.ndarray, block: int = 8192) -> tuple:
 def _load_npz_no_pickle(path: str) -> dict:
     """Every array of an .npz -- from the file cache (core/file_cache.py)
     when this file, unchanged, was read before. See _read_npz for the rest."""
+    from lookin.core import mlflow_cache
     from lookin.core.file_cache import FileCache
 
+    mlflow_cache.mark_used(path)
     return FileCache.get().load(path, "npz", "", lambda: _read_npz(path))
 
 
