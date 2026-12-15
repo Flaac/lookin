@@ -35,7 +35,7 @@ import pandas as pd
 
 MB = 1024 * 1024
 # Default budget: this, or a quarter of the machine's memory if that is less.
-DEFAULT_MB = 2048
+DEFAULT_MB = 5120
 
 
 def _log(msg: str) -> None:

@@ -47,7 +47,7 @@ def main(argv: list[str] | None = None) -> None:
     web_parser.add_argument(
         "--cache-mb", type=int, default=None, metavar="MB",
         help="Memory the files read last may keep, so that going back to a workspace does not read its CSVs "
-             "again (0: none). Wins over the Home page's setting; default 2048 MB or a quarter of the "
+             "again (0: none). Wins over the Home page's setting; default 5120 MB (5 GB) or a quarter of the "
              "machine's memory, whichever is less.",
     )
     web_parser.add_argument(

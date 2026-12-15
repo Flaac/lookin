@@ -28,7 +28,7 @@ The shape, with every key optional::
       "parallel_requests": 4,
       "trainhub_url": "http://trainhub.lab:8420",
       "workspace_sort": "opened",
-      "file_cache_mb": 2048,
+      "file_cache_mb": 5120,
       "selections": [
         {"name": "Reference runs",
          "runs": [{"uri": "http://mlflow.lab:5000", "run_id": "...", "csv": "", "name": "..."}]}
