@@ -2,12 +2,12 @@
 does not read its CSVs again.
 
 One cache for the whole process -- every browser tab, every person on the
-server, and the MCP endpoint -- placed under the functions that read a file
+server; the MCP endpoint only borrows from it -- placed under the functions that read a file
 (data_manager: the dataset CSV, the results CSVs, the .npz sidecars), so
 whatever loads a file goes through it without knowing.
 
-Never stale: an entry is keyed by the file's path, size and modification
-time, and by the options it was read with. A file rewritten since is
+Never stale: an entry is keyed by the file's path, size, modification
+time and inode, and by the options it was read with. A file rewritten since is
 another key, read again; the old entry ages out.
 
 Bounded in bytes, not in files: a CSV can be 5 MB or 3 GB, so "the last N
@@ -16,6 +16,13 @@ used entries go; a file larger than the whole budget is never kept. The
 budget is the user's (home_view.json's "file_cache_mb", the Home page's
 cache chip, or `lookin web --cache-mb`, which wins); 0 turns the cache off.
 
+Readers that only borrow: the MCP endpoint reads through the cache but
+never fills it (see borrowing): an agent going through many workspaces must
+not push out the files of the workspaces a person keeps going back to. A
+file someone already opened comes from memory for the agent too; any other
+is read from disk and not kept, and the order of what goes out first is
+left as the person's reading made it.
+
 Callers get a copy, never the cached object: the loading code changes the
 frames it is handed (ids normalized, rows filtered), and a change made
 through one workspace must not show up in another. Copying a frame already
@@ -23,6 +30,8 @@ in memory costs a fraction of what parsing its CSV did.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import json
 import os
 import threading
@@ -36,6 +45,21 @@ import pandas as pd
 MB = 1024 * 1024
 # Default budget: this, or a quarter of the machine's memory if that is less.
 DEFAULT_MB = 5120
+
+
+# True while the code running only borrows from the cache (see borrowing).
+_borrowing: contextvars.ContextVar = contextvars.ContextVar("lookin_file_cache_borrowing", default=False)
+
+
+@contextlib.contextmanager
+def borrowing():
+    """Within it, reads use what the cache holds but add nothing to it and
+    move nothing in its order: what the MCP endpoint's tools run under."""
+    token = _borrowing.set(True)
+    try:
+        yield
+    finally:
+        _borrowing.reset(token)
 
 
 def _log(msg: str) -> None:
@@ -152,10 +176,12 @@ class FileCache:
         # Size, modification time and inode: a file replaced (as editors and
         # scripts save) gets a new inode even within one clock tick.
         key = (kind, os.path.realpath(path), (st.st_size, st.st_mtime_ns, st.st_ino), options)
+        borrowed = _borrowing.get()
         with self.lock:
             hit = self.entries.get(key)
             if hit is not None:
-                self.entries.move_to_end(key)
+                if not borrowed:
+                    self.entries.move_to_end(key)
                 self.hits += 1
                 self.saved_s += self._read_s.get(key, 0.0)
         if hit is not None:
@@ -164,6 +190,8 @@ class FileCache:
             if on_hit is not None:
                 on_hit(value)
             return value
+        if borrowed:
+            return loader()
         t0 = time.monotonic()
         value = loader()
         elapsed = time.monotonic() - t0

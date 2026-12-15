@@ -96,3 +96,30 @@ def test_loading_a_dataset_twice_reads_it_once(cache, tmp_path):
         state.load_dataset(str(path), ColumnConfig())
         assert len(state.dataset.df) == 100
     assert cache.stats()["hits"] == 1 and cache.stats()["misses"] == 1
+
+
+def test_a_borrowing_reader_uses_the_cache_but_never_fills_it_or_reorders_it(cache, tmp_path):
+    paths = []
+    for name in "abc":
+        p = tmp_path / f"{name}.csv"
+        _csv(p)
+        paths.append(str(p))
+    cache.load(paths[0], "csv", "", lambda: pd.read_csv(paths[0]))
+    cache.load(paths[1], "csv", "", lambda: pd.read_csv(paths[1]))
+    order = list(cache.entries)
+    calls = []
+    with fc.borrowing():
+        got = cache.load(paths[0], "csv", "", lambda: calls.append(1))      # a hit: no read
+        cache.load(paths[2], "csv", "", lambda: pd.read_csv(paths[2]))     # a miss: read, not kept
+    assert not calls and len(got) == 100
+    assert list(cache.entries) == order and cache.stats()["files"] == 2
+    cache.load(paths[2], "csv", "", lambda: pd.read_csv(paths[2]))         # outside: kept again
+    assert cache.stats()["files"] == 3
+
+
+def test_the_mcp_tools_run_borrowing(monkeypatch):
+    from lookin import mcp_server
+
+    seen = []
+    mcp_server._call(lambda: seen.append(fc._borrowing.get()))
+    assert seen == [True] and fc._borrowing.get() is False

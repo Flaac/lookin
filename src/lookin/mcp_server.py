@@ -146,8 +146,13 @@ def _call(tool, *args, **kwargs):
 
     from lookin.core.mlflow_client import MlflowError
 
+    from lookin.core.file_cache import borrowing
+
     try:
-        return tool(*args, **kwargs)
+        # An agent reads through the file cache without filling it: the
+        # files kept are those of the people using the interface.
+        with borrowing():
+            return tool(*args, **kwargs)
     except (ValueError, KeyError, MlflowError, OSError) as ex:
         raise ToolError(str(ex)) from ex
 
