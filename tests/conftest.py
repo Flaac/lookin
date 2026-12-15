@@ -104,3 +104,14 @@ def _stop_web_jobs():
         deadline = time.monotonic() + 60
         while any(job.busy for job in jobs) and time.monotonic() < deadline:
             time.sleep(0.05)
+
+
+@pytest.fixture(autouse=True)
+def _empty_file_cache():
+    """Every test starts with an empty file cache (core/file_cache.py), so a
+    frame read by one test is never what another one sees."""
+    from lookin.core.file_cache import FileCache
+
+    FileCache.get().clear()
+    yield
+    FileCache.get().clear()

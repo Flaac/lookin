@@ -28,6 +28,7 @@ The shape, with every key optional::
       "parallel_requests": 4,
       "trainhub_url": "http://trainhub.lab:8420",
       "workspace_sort": "opened",
+      "file_cache_mb": 2048,
       "selections": [
         {"name": "Reference runs",
          "runs": [{"uri": "http://mlflow.lab:5000", "run_id": "...", "csv": "", "name": "..."}]}
@@ -42,6 +43,10 @@ added at once in one new group.
 "workspace_sort" is the order of the workspaces inside each group of the
 Home page (WORKSPACE_SORTS): "opened" (most recently opened first),
 "created" (newest first) or "name".
+
+"file_cache_mb" is how much memory the files Lookin read last may keep
+(core/file_cache.py), in MB; absent for the default, 0 to keep none.
+`lookin web --cache-mb` wins over it.
 
 "selections" are named sets of MLflow runs (or single CSVs of a run, when
 "csv" is given) saved from the runs dialog, so that runs added to many
@@ -121,6 +126,7 @@ def default_config(tracking_uri: str = "") -> dict:
         "parallel_requests": DEFAULT_PARALLEL_REQUESTS,
         "trainhub_url": "",
         "workspace_sort": SORT_OPENED,
+        "file_cache_mb": None,
         "selections": [],
     }
 
@@ -189,6 +195,11 @@ def normalize(raw) -> dict:
     if raw.get("workspace_sort") in WORKSPACE_SORTS:
         cfg["workspace_sort"] = raw["workspace_sort"]
     cfg["selections"] = _selections(raw.get("selections"))
+    try:
+        if raw.get("file_cache_mb") is not None:
+            cfg["file_cache_mb"] = max(0, int(raw["file_cache_mb"]))
+    except (TypeError, ValueError):
+        pass
     try:
         cfg["parallel_requests"] = max(1, min(MAX_PARALLEL_REQUESTS, int(raw.get("parallel_requests",
                                                                              DEFAULT_PARALLEL_REQUESTS))))
@@ -486,6 +497,20 @@ class HomeConfig:
     def set_workspace_sort(self, value: str) -> None:
         if value in WORKSPACE_SORTS and self.data.get("workspace_sort") != value:
             self.data["workspace_sort"] = value
+            self.save()
+
+    # ---- the file cache -----------------------------------------------------
+
+    @property
+    def file_cache_mb(self):
+        """MB the file cache may hold, or None for the default."""
+        return self.data.get("file_cache_mb")
+
+    @_mutator
+    def set_file_cache_mb(self, mb) -> None:
+        value = None if mb is None else max(0, int(mb))
+        if self.data.get("file_cache_mb") != value:
+            self.data["file_cache_mb"] = value
             self.save()
 
     # ---- saved run selections ------------------------------------------------

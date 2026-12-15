@@ -503,6 +503,15 @@ on Home, or the chips in the top bar) is where one is exported, imported,
 renamed and its snapshots managed. Workspaces used to be called
 *bundles*; existing ones load as they are.
 
+Going back to a workspace does not read its files again: the dataset and
+results CSVs and the embeddings files read last stay in memory, for the
+whole server (every tab, every person, the MCP endpoint), up to a budget --
+2 GB by default, or a quarter of the machine's memory if that is less. The
+*Cache* chip on Home shows what it holds, changes the budget (kept in
+`home_view.json` as `file_cache_mb`; 0 turns it off) and empties it;
+`lookin web --cache-mb 4000` sets it for one run. A file changed on disk is
+always read again.
+
 **Duplicate...** in a workspace's menu on Home copies it -- dataset,
 experiments and snapshots -- under a new id, right below the original;
 changing one never changes the other.

@@ -147,3 +147,12 @@ def test_run_selections_are_saved_renamed_and_deleted(path):
     assert again.rename_selection("Refs", "References")
     assert again.delete_selection("Other") and not again.delete_selection("Other")
     assert [s["name"] for s in hc.HomeConfig(path).selections] == ["References"]
+
+
+def test_the_file_cache_budget_is_a_setting(path):
+    cfg = hc.HomeConfig(path)
+    assert cfg.file_cache_mb is None
+    cfg.set_file_cache_mb(512)
+    assert hc.HomeConfig(path).file_cache_mb == 512
+    cfg.set_file_cache_mb(None)
+    assert hc.HomeConfig(path).file_cache_mb is None

@@ -250,6 +250,8 @@ class MlflowHub:
             try:
                 if self.config.changed_on_disk():
                     self.config.reload()
+                    from lookin.core import file_cache
+                    file_cache.apply_setting(self.config.file_cache_mb)
                     self.sync_servers()
                     self.refresh()
                     continue

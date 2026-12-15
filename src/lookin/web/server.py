@@ -408,13 +408,18 @@ def create_app(webapp: WebApp, enable_mcp: bool = False, mcp_read_only: bool = F
 def run_web(host: str = "127.0.0.1", port: int = 8560, dataset: Optional[str] = None,
             experiments=None, library_dir: Optional[str] = None, enable_mcp: bool = True,
             mcp_read_only: bool = False, public_url: Optional[str] = None,
-            trainhub_url: Optional[str] = None) -> None:
+            trainhub_url: Optional[str] = None, cache_mb: Optional[int] = None) -> None:
     import uvicorn
 
-    from lookin.core import library, links, trainhub_links
+    from lookin.core import file_cache, library, links, trainhub_links
+    from lookin.core.home_config import HomeConfig
 
     if trainhub_url:
         trainhub_links.set_url(trainhub_url)
+    if cache_mb is not None:
+        file_cache.FileCache.get().set_budget(cache_mb, forced=True)
+    else:
+        file_cache.apply_setting(HomeConfig().file_cache_mb)
 
     if library_dir:
         library.set_library_root(library_dir)

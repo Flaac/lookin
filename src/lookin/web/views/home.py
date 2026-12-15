@@ -25,6 +25,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from lookin.core import board as bd
+from lookin.core import file_cache as fc
 from lookin.core import home_config as hc
 from lookin.core import library as lib
 from lookin.core import mlflow_cache
@@ -92,6 +93,10 @@ def _natural(text: str) -> list:
     """A sort key that puts "run 2" before "run 10", case ignored."""
     return [(0, int(part), "") if part.isdigit() else (1, 0, part)
             for part in re.split(r"(\d+)", text.casefold()) if part]
+
+
+def _mb(mb) -> str:
+    return f"{mb / 1024:.1f} GB" if mb >= 1024 else f"{mb:,.0f} MB"
 
 
 def _ms_when(ms) -> str:
@@ -311,6 +316,7 @@ class HomeView(View):
                    f'{chips}<span class="sp"></span>'
                    f'{h.select(GROUP_BY, self.group_by, change=self.c("group_by"), label="Group by")}'
                    f'{h.select(SORT_BY, self.sort_by, change=self.c("sort_by"), label="Sort")}'
+                   f'{self._cache_chip()}'
                    f'{h.button("Collapse all", act_attr=self.a("collapse_all"), small=True)}'
                    f'{h.button("Expand all", act_attr=self.a("expand_all"), small=True)}'
                    f'{h.button("New group", act_attr=self.a("new_group"), small=True, icon_name="plus") if self.group_by == "group" else ""}'
@@ -639,6 +645,20 @@ class HomeView(View):
         self.group_by = value if value in dict(GROUP_BY) else "group"
         self.collapsed = set()
         self.refresh()
+
+    def _cache_chip(self) -> str:
+        st = fc.FileCache.get().stats()
+        if not st["budget_mb"]:
+            return h.button("Cache off", act_attr=self.a("file_cache"), small=True, cls="chip",
+                            title="Files are read again every time a workspace is loaded. Click to set a cache.")
+        tip = (f"Files read last, kept in memory so that going back to a workspace does not read them again: "
+               f"{st['files']} file(s), {st['used_mb']:,.0f} of {st['budget_mb']:,} MB. "
+               f"{st['hits']} read(s) served from memory, {st['saved_s']:,.0f}s of reading saved. Click to change it.")
+        return (f'<button type="button" class="chip"{self.a("file_cache")} title="{h.e(tip)}">'
+                f'{h.icon("save", 12)}Cache {_mb(st["used_mb"])} / {_mb(st["budget_mb"])}</button>')
+
+    def on_file_cache(self, **_):
+        self.s.open_dialog(FileCacheDialog(self))
 
     def on_sort_by(self, value: str = "", **_):
         self.hub.config.set_workspace_sort(value)
@@ -1254,3 +1274,61 @@ class PickCsvsDialog(Dialog):
         self.close()
         chosen = [c for i, c in enumerate(self.ambiguous) if i in self.ticked]
         self.home.commit_add(self.ws, self.direct + chosen, self.problems, self.on_done, self.group_name)
+
+
+class FileCacheDialog(Dialog):
+    """How much memory the files read last may keep (core/file_cache.py)."""
+
+    width = 520
+    title = "File cache"
+
+    def __init__(self, home: HomeView):
+        super().__init__()
+        self.home = home
+        self.error = ""
+
+    def body(self) -> str:
+        cache = fc.FileCache.get()
+        st = cache.stats()
+        setting = self.home.hub.config.file_cache_mb
+        value = st["budget_mb"] if setting is None or st["forced"] else setting
+        note = ("Set by `lookin web --cache-mb` when this server was started: a change here is saved but "
+                "applies at the next start without that option." if st["forced"] else
+                f"Empty for the default ({fc.default_mb():,} MB on this machine), 0 to keep nothing.")
+        lines = (f'<p class="small">The dataset and results CSVs and the embeddings files read last stay in memory, '
+                 f'so going back to a workspace does not read them again. A file changed on disk is always read '
+                 f'again. One cache for the whole server: every tab and every person on it.</p>'
+                 f'<p class="small mono">{st["files"]} file(s) · {st["used_mb"]:,.0f} of {st["budget_mb"]:,} MB used · '
+                 f'{st["hits"]} read(s) from memory, {st["misses"]} from disk · {st["saved_s"]:,.0f}s of reading saved</p>')
+        error = f'<div class="small" style="color:var(--err-ink)">{h.e(self.error)}</div>' if self.error else ""
+        return (f'{lines}<form class="form-col" id="{self.id}-f"{self.submit("save")}>'
+                f'{h.text_input("" if setting is None else value, name="mb", label="Memory for the cache (MB)", type_="number", width="160px", autofocus=True)}'
+                f'<p class="muted small">{h.e(note)}</p>{error}</form>')
+
+    def footer(self) -> str:
+        return (h.button("Empty it now", act_attr=self.a("clear"), icon_name="trash")
+                + '<span class="sp"></span>' + h.button("Close", act_attr=self.a("close"))
+                + f'<button type="submit" form="{self.id}-f" class="btn btn-primary"><span>Save</span></button>')
+
+    def on_save(self, mb: str = "", **_):
+        text = str(mb or "").strip()
+        try:
+            value = None if not text else int(float(text))
+        except ValueError:
+            self.error = "A number of MB, or empty for the default."
+            self.refresh()
+            return
+        if value is not None and value < 0:
+            self.error = "0 or more."
+            self.refresh()
+            return
+        self.home.hub.config.set_file_cache_mb(value)
+        fc.apply_setting(value)
+        self.close()
+        self.home.refresh()
+
+    def on_clear(self, **_):
+        fc.FileCache.get().clear()
+        self.home.s.toast("The file cache is empty.", "neutral")
+        self.refresh()
+        self.home.refresh()
