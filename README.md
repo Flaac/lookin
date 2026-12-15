@@ -669,11 +669,12 @@ The model needs to support tool calling (and images, for the pictures).
 | `compare_embedding_spaces`, `find_neighbours_across` | one model on several datasets: refused unless the prototypes match; how far apart the datasets sit (against the reference, or every pair), per class, the crops outside the reference; nearest crops in the other dataset |
 | `list_saved_views` | the views saved in the Embeddings and Compare embeddings tabs, and whether their data changed since |
 | `get_class_separability` | a linear probe on an experiment's embeddings: cross-validated accuracy beside the model's, the classes it separates worst |
-| `list_datasets` | every dataset CSV of the shared folders: derivatives, MLflow link, rows, classes, health |
+| `list_datasets` | the dataset CSVs of the shared folders, filtered by path, folder or health: derivatives, MLflow link, rows, classes, health |
 | `get_dataset` | one dataset's file, content hash, MLflow run (and how sure the link is), derivatives, workspaces |
 | `get_dataset_stats` | sources, splits, columns, checks; per mapping: class balance, class x source / split tables |
-| `compare_datasets` | two datasets: shared rows; per mapping, distribution changes, classes on one side only, changed labels |
+| `compare_datasets` | two datasets, or one split of each: shared rows; per mapping, distribution changes, classes on one side only, changed labels |
 | `find_dataset_issues` | the checks that failed, for one dataset or all of them |
+| `check_split_leakage` | values of group columns (a source image, a sequence) with rows in more than one split |
 | `get_dataset_rows` | a few rows of a dataset, filtered by label (in a mapping), source or split |
 
 **Pictures and files** -- `plot_chart` draws any chart of the tabs (per-class

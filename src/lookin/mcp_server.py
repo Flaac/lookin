@@ -102,7 +102,9 @@ Class labels, column names and ids are case-sensitive and used exactly as Lookin
 """
 
 WorkspaceId = Annotated[str, Field(description="Workspace id (e.g. 'lkw-3kq9xd') or exact workspace name.")]
-ExperimentName = Annotated[str, Field(description="Experiment name, as listed by get_workspace or get_metrics.")]
+ExperimentName = Annotated[str, Field(description=(
+    "Experiment name, as listed by get_workspace or get_metrics -- or the MLflow run id it comes from, or a "
+    "prefix of its name, when either names exactly one experiment."))]
 Experiments = Annotated[list[str] | None, Field(
     description="Experiment names to include. Omit for every experiment of the workspace.")]
 Top = Annotated[int, Field(description="Maximum number of rows to return.", ge=1, le=agent_tools.MAX_TOP)]
@@ -211,7 +213,9 @@ def get_metrics(workspace_id: WorkspaceId, experiments: Experiments = None,
     balanced accuracy, macro and weighted F1, MCC, Cohen's kappa, ROC AUC, average precision and
     F1-max (each macro and weighted), log loss, Brier score, ECE and MCE. F1-max is the best F1 a
     per-class threshold on that class's own score could reach (one-vs-rest), whereas F1 is measured
-    on the argmax prediction. Use it to find the best experiment.
+    on the argmax prediction. Use it to find the best experiment. Each row also carries crop_set,
+    "<crops>:<hash>" of the crops it is scored on: two experiments with the same crop_set -- in this
+    workspace or another -- are scored on exactly the same crops, so comparing their numbers is fair.
     The first call on a workspace loads its CSVs and can take a while."""
     return _run(agent_tools.get_metrics, workspace_id, experiments, decision_rules)
 
@@ -1188,11 +1192,22 @@ DatasetName = Annotated[str, Field(description=(
 
 # ---- datasets: the shared folders ---------------------------------------------
 
-def list_datasets() -> str:
-    """List every dataset CSV of the shared dataset folders (independently of any workspace): name,
-    path, the main dataset it is derived from (if any), whether an MLflow run is linked to it, and --
-    when its statistics are already computed -- rows, classes and health (ok / warning / error)."""
-    return _run(dataset_tools.list_datasets)
+def list_datasets(
+    contains: Annotated[str, Field(description="Only datasets whose path contains this text (case ignored).")] = "",
+    group: Annotated[str, Field(description=(
+        "Only datasets in this folder (a 'groups' value of an earlier answer) or below it."))] = "",
+    health: Annotated[str, Field(description=(
+        "Only datasets whose computed statistics have this health: ok, warning or error."))] = "",
+    limit: Annotated[int, Field(description="Datasets per answer.", ge=1, le=500)] = dataset_tools.LIST_DEFAULT_LIMIT,
+    offset: Offset = 0,
+) -> str:
+    """List the dataset CSVs of the shared dataset folders (independently of any workspace): name,
+    path, folder (group), modification time, the main dataset it is derived from (if any), whether an
+    MLflow run is linked to it, and -- when its statistics are already computed -- rows, classes and
+    health (ok / warning / error). There can be hundreds: narrow with contains or group (an unfiltered
+    answer lists the folders under "groups") and page with offset / next_offset."""
+    return _run(dataset_tools.list_datasets, contains=contains, group=group, health=health, limit=limit,
+                offset=offset)
 
 
 def get_dataset(dataset: DatasetName) -> str:
@@ -1220,21 +1235,41 @@ def get_dataset_stats(
     labellings of the same rows, not every row labelled in each); per mapping: class balance (count,
     max/min ratio, normalized entropy, rare classes, largest and smallest classes) and the class x
     source and class x split tables. For the rows themselves: the distribution of the source and
-    split columns, every other column, and the checks (duplicate ids, rows, images). The first call
-    on a dataset reads the whole CSV."""
-    return _run(dataset_tools.get_dataset_stats, dataset, mapping, sections, top)
+    split columns, source_by_split (which sources each split's rows come from), every other column, the
+    checks (duplicate ids, rows, images; split_leakage for the group columns of the settings) and leakage
+    (its details). Every answer carries `file` -- path, modification time, size, content hash, rows -- and
+    warns when the file was rewritten recently or since Lookin last read it. The first call on a dataset
+    reads the whole CSV."""
+    return _run(dataset_tools.get_dataset_stats, dataset, mapping=mapping, sections=sections, top=top)
 
 
 def compare_datasets(
     dataset_a: Annotated[str, Field(description="The reference dataset (same naming as get_dataset).")],
     dataset_b: Annotated[str, Field(description="The dataset compared against it.")],
     top: Top = agent_tools.DEFAULT_TOP,
+    split: Annotated[str, Field(description=(
+        "Optional: compare the rows of this split only (e.g. 'test'), in both files -- a change confined to the "
+        "test rows is diluted in the whole files' shares. Leaves out the rows shared by id."))] = "",
 ) -> str:
     """Compare two datasets: row counts; sources and splits; for every mapping both have, the classes
     only one of them has, the Jensen-Shannon divergence of the class distributions and the largest
     changes of share; and through their id columns how many rows they share and, per mapping, which
-    labels changed on the shared rows."""
-    return _run(dataset_tools.compare_datasets, dataset_a, dataset_b, top)
+    labels changed on the shared rows. With split, sources and classes of that split's rows only."""
+    return _run(dataset_tools.compare_datasets, dataset_a, dataset_b, top=top, split=split)
+
+
+def check_split_leakage(
+    dataset: DatasetName,
+    group_columns: Annotated[list[str] | None, Field(description=(
+        "Columns whose rows must all sit in one split: the source image of a crop, a sequence, an object id. "
+        "Omit for the group columns set in the Datasets settings."))] = None,
+    examples: Annotated[int, Field(description="Example values per column, most rows first.", ge=1, le=50)] = 5,
+) -> str:
+    """Leakage across splits: for each group column, how many of its values have rows in two splits or more
+    (crops of one image both in train and in test, ...), the rows they hold, the count for each pair of
+    splits, and examples with their rows per split. A leak makes the test score partly a memory score.
+    The group columns set in the settings are also checked by find_dataset_issues (code split_leakage)."""
+    return _run(dataset_tools.check_split_leakage, dataset, group_columns=group_columns, examples=examples)
 
 
 def find_dataset_issues(
@@ -1512,6 +1547,7 @@ READ_TOOLS = (
     compare_embedding_spaces, find_neighbours_across, plot_embedding_comparison, get_class_separability,
     list_saved_views,
     list_datasets, get_dataset, get_dataset_stats, compare_datasets, find_dataset_issues, get_dataset_rows,
+    check_split_leakage,
     evaluate, get_metric_uncertainty, list_notes, read_note, check_scope_export, list_run_selections,
 )
 WRITE_TOOLS = (

@@ -161,12 +161,30 @@ def _entry(workspace_id: str) -> _Entry:
 
 
 def _experiment_name(entry: _Entry, name: str) -> str:
-    if name in entry.loaded.state.experiments:
+    """An experiment named exactly, by the MLflow run id it comes from, or
+    by a prefix of its name -- the last two only when they name exactly
+    one experiment: an ambiguous name is refused with the candidates,
+    never guessed."""
+    state = entry.loaded.state
+    if name in state.experiments:
         return name
+    every = [e.name for e in entry.loaded.workspace.mount.experiments]
+    if name not in every:
+        by_run = [e.name for e in entry.loaded.workspace.mount.experiments if name and e.mlflow_run_id == name]
+        by_prefix = [n for n in every if name and n.startswith(name)]
+        for found, how in ((by_run, "MLflow run"), (by_prefix, "prefix")):
+            if len(found) == 1:
+                name = found[0]
+                break
+            if len(found) > 1:
+                raise ValueError(f"{name!r} matches {len(found)} experiments by {how}: "
+                                 + ", ".join(found) + ". Give the full name.")
+        if name in state.experiments:
+            return name
     if name in entry.loaded.skipped:
         reason = next((w for w in entry.loaded.warnings if repr(name) in w), "")
         raise ValueError(f"Experiment {name!r} is in this workspace but is not loaded. {reason}".strip())
-    available = ", ".join(entry.loaded.state.experiments) or "none"
+    available = ", ".join(state.experiments) or "none"
     raise ValueError(f"No experiment named {name!r} in this workspace. Loaded experiments: {available}.")
 
 
@@ -327,6 +345,7 @@ def get_metrics(workspace_id: str, experiments: list | None = None, decision_rul
             m = _metrics(entry, name)
             row = {"experiment": name, "n_samples": m.n_samples, "n_classes": len(state.experiments[name].score_cols)}
             row.update({f: getattr(m, f) for f in SUMMARY_FIELDS})
+            row["crop_set"] = _crop_set(entry, name)
             rows.append(row)
         out = _context(entry, "metrics")
         if state.dataset is not None:
@@ -335,6 +354,22 @@ def get_metrics(workspace_id: str, experiments: list | None = None, decision_rul
         if entry.loaded.skipped:
             out["not_loaded"] = list(entry.loaded.skipped)
         return _clean(out)
+
+
+def _crop_set(entry: _Entry, name: str) -> str:
+    """A signature of the crops an experiment is scored on (its uuids that
+    the workspace's dataset, filtered, holds): two experiments with the same
+    signature -- in one workspace or two -- are scored on exactly the same
+    crops. Cached with the metrics."""
+    import hashlib
+
+    key = ("crop_set", name)
+    if key not in entry.metrics:
+        state = entry.loaded.state
+        uuids = sorted(state.merged(name)[state.dataset.columns.uuid_col].astype(str).unique())
+        digest = hashlib.sha256("\n".join(uuids).encode("utf-8")).hexdigest()[:16]
+        entry.metrics[key] = f"{len(uuids)}:{digest}"
+    return entry.metrics[key]
 
 
 def get_per_class(workspace_id: str, experiment: str, sort_by: str = "f1", ascending: bool = True,

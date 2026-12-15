@@ -217,3 +217,12 @@ def test_run_selections_are_listed_and_unknown_ones_refused(workspace):
     assert [s["name"] for s in tools.list_run_selections()["selections"]] == ["Refs"]
     with pytest.raises(ValueError, match="No saved selection 'nope'. Saved selections: Refs"):
         actions.add_run_selection(workspace.id, "nope")
+
+
+def test_an_experiment_is_found_by_prefix_or_run_id_when_unambiguous(workspace):
+    assert tools.get_per_class(workspace.id, "bett")["experiment"] == "better"
+    with pytest.raises(ValueError, match="matches 2 experiments by prefix"):
+        tools.get_per_class(workspace.id, "b")
+    out = tools.get_metrics(workspace.id)
+    sets = {r["experiment"]: r["crop_set"] for r in out["experiments"]}
+    assert sets["baseline"] == sets["better"] and sets["baseline"].startswith(str(out["experiments"][0]["n_samples"]))
