@@ -13,7 +13,7 @@ Also the *offline* half of the Home page: the last runs listing fetched
 from each server is kept here, so a server that is down still shows what it
 held (greyed, read-only) instead of an empty table.
 
-The downloads are held to a size (10 GB unless `lookin web
+The downloads are held to a size (40 GB unless `lookin web
 --download-cache-gb` or the Home page's setting says otherwise): past it, whole runs go, the least recently used
 first -- see trim. A run whose files an open workspace uses, or that is
 being downloaded, never goes. A run that went is downloaded again the next
@@ -148,7 +148,7 @@ def _download(uri, run_id, artifact_path, dest, expected_size, progress) -> None
 # ---------------------------------------------------------------------------
 
 GB = 1024 ** 3
-DEFAULT_GB = 10.0
+DEFAULT_GB = 40.0
 # A ".part" file older than this is what a killed process left, not a
 # download in progress.
 STALE_PART_S = 3600.0
@@ -159,6 +159,7 @@ _limit_forced = False                   # set by the command line: the setting i
 _downloading: dict = {}                 # run id -> downloads in progress
 _in_use: Optional[Callable[[], Iterable[str]]] = None
 _last_trim: dict = {}
+_usage_memo: tuple = (0.0, 0, 0)        # (when, runs, bytes)
 
 
 def set_limit_gb(gb, forced: bool = False) -> None:
@@ -267,10 +268,17 @@ def _paths_in_use() -> set:
         return set()
 
 
-def usage() -> dict:
-    """What the downloads hold, for the Home page."""
-    runs = _run_folders()
-    return {"runs": len(runs), "bytes": sum(r[1] for r in runs), "limit_gb": _limit_gb,
+def usage(max_age: float = 0.0) -> dict:
+    """What the downloads hold, for the Home page -- counted again unless
+    it was counted less than `max_age` seconds ago (the top bar, redrawn
+    often, takes a count a few seconds old)."""
+    global _usage_memo
+    when, count, size = _usage_memo
+    if not max_age or time.monotonic() - when > max_age:
+        runs = _run_folders()
+        count, size = len(runs), sum(r[1] for r in runs)
+        _usage_memo = (time.monotonic(), count, size)
+    return {"runs": count, "bytes": size, "limit_gb": _limit_gb,
             "forced": _limit_forced, "last_trim": dict(_last_trim)}
 
 

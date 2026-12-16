@@ -508,14 +508,14 @@ results CSVs and the embeddings files read last stay in memory, for the
 whole server (every tab, every person), up to a budget -- the MCP endpoint
 uses what is there but never adds to it, so an agent cannot push out the
 files of the workspaces people keep going back to. The budget is
-5 GB by default, or a quarter of the machine's memory if that is less. The
-*Cache* chip on Home shows what it holds, changes the budget (kept in
+10 GB by default, or a quarter of the machine's memory if that is less. The
+*RAM · Disk* chip in Home's top bar shows what it holds, changes the budget (kept in
 `home_view.json` as `file_cache_mb`; 0 turns it off) and empties it;
 `lookin web --cache-mb 4000` sets it for one run. A file changed on disk is
 always read again.
 
 The files downloaded from MLflow (`~/.cache/lookin/mlflow_artifacts/`) may
-take 10 GB of disk by default. The same *Cache* chip changes it (kept as
+take 40 GB of disk by default. The same chip changes it (kept as
 `download_cache_gb`; `lookin web --download-cache-gb 50` for one run):
 past it, whole runs are deleted, the least recently used first, and
 downloaded again the next time a workspace needs them -- which takes their

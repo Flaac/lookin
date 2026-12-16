@@ -28,7 +28,8 @@ The shape, with every key optional::
       "parallel_requests": 4,
       "trainhub_url": "http://trainhub.lab:8420",
       "workspace_sort": "opened",
-      "file_cache_mb": 5120,
+      "group_sort": "created",
+      "file_cache_mb": 10240,
       "download_cache_gb": 50,
       "selections": [
         {"name": "Reference runs",
@@ -41,6 +42,11 @@ The shape, with every key optional::
 added together in one group, "none" groups nothing, "one" puts everything
 added at once in one new group.
 
+"group_sort" is the order of the groups themselves (GROUP_SORTS):
+"created" (the board's own order, oldest group first; for groups by
+dataset or tag, the one whose first workspace is oldest), "activity" (the
+group whose workspaces were opened or changed last first) or "name".
+
 "workspace_sort" is the order of the workspaces inside each group of the
 Home page (WORKSPACE_SORTS): "opened" (most recently opened first),
 "created" (newest first) or "name".
@@ -50,7 +56,7 @@ Home page (WORKSPACE_SORTS): "opened" (most recently opened first),
 `lookin web --cache-mb` wins over it.
 
 "download_cache_gb" is how much disk the files downloaded from MLflow may
-take (core/mlflow_cache.py), in GB; absent for the default, 10 GB. Past it, the runs
+take (core/mlflow_cache.py), in GB; absent for the default, 40 GB. Past it, the runs
 used least recently are deleted, except those of an open workspace.
 `lookin web --download-cache-gb` wins over it.
 
@@ -109,6 +115,10 @@ SORT_OPENED = "opened"
 SORT_CREATED = "created"
 SORT_NAME = "name"
 WORKSPACE_SORTS = (SORT_OPENED, SORT_CREATED, SORT_NAME)
+GROUP_SORT_CREATED = "created"
+GROUP_SORT_ACTIVITY = "activity"
+GROUP_SORT_NAME = "name"
+GROUP_SORTS = (GROUP_SORT_CREATED, GROUP_SORT_ACTIVITY, GROUP_SORT_NAME)
 
 
 def _log(msg: str) -> None:
@@ -132,6 +142,7 @@ def default_config(tracking_uri: str = "") -> dict:
         "parallel_requests": DEFAULT_PARALLEL_REQUESTS,
         "trainhub_url": "",
         "workspace_sort": SORT_OPENED,
+        "group_sort": GROUP_SORT_CREATED,
         "file_cache_mb": None,
         "download_cache_gb": None,
         "selections": [],
@@ -201,6 +212,8 @@ def normalize(raw) -> dict:
     cfg["columns"] = columns
     if raw.get("workspace_sort") in WORKSPACE_SORTS:
         cfg["workspace_sort"] = raw["workspace_sort"]
+    if raw.get("group_sort") in GROUP_SORTS:
+        cfg["group_sort"] = raw["group_sort"]
     cfg["selections"] = _selections(raw.get("selections"))
     try:
         if raw.get("file_cache_mb") is not None:
@@ -509,6 +522,17 @@ class HomeConfig:
     def set_workspace_sort(self, value: str) -> None:
         if value in WORKSPACE_SORTS and self.data.get("workspace_sort") != value:
             self.data["workspace_sort"] = value
+            self.save()
+
+    @property
+    def group_sort(self) -> str:
+        value = self.data.get("group_sort", GROUP_SORT_CREATED)
+        return value if value in GROUP_SORTS else GROUP_SORT_CREATED
+
+    @_mutator
+    def set_group_sort(self, value: str) -> None:
+        if value in GROUP_SORTS and self.data.get("group_sort") != value:
+            self.data["group_sort"] = value
             self.save()
 
     # ---- the file cache -----------------------------------------------------

@@ -156,3 +156,11 @@ def test_the_file_cache_budget_is_a_setting(path):
     assert hc.HomeConfig(path).file_cache_mb == 512
     cfg.set_file_cache_mb(None)
     assert hc.HomeConfig(path).file_cache_mb is None
+
+
+def test_group_sort_is_kept_and_checked(path):
+    cfg = hc.HomeConfig(path)
+    assert cfg.group_sort == hc.GROUP_SORT_CREATED
+    cfg.set_group_sort(hc.GROUP_SORT_ACTIVITY)
+    cfg.set_group_sort("nonsense")
+    assert hc.HomeConfig(path).group_sort == hc.GROUP_SORT_ACTIVITY

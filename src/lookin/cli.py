@@ -47,14 +47,14 @@ def main(argv: list[str] | None = None) -> None:
     web_parser.add_argument(
         "--cache-mb", type=int, default=None, metavar="MB",
         help="Memory the files read last may keep, so that going back to a workspace does not read its CSVs "
-             "again (0: none). Wins over the Home page's setting; default 5120 MB (5 GB) or a quarter of the "
+             "again (0: none). Wins over the Home page's setting; default 10240 MB (10 GB) or a quarter of the "
              "machine's memory, whichever is less.",
     )
     web_parser.add_argument(
         "--download-cache-gb", type=float, default=None, metavar="GB",
         help="Disk the files downloaded from MLflow may take: past it, the runs used least recently are "
              "deleted (never those of an open workspace) and downloaded again when needed. Wins over the "
-             "Home page's setting; default 10 GB.",
+             "Home page's setting; default 40 GB.",
     )
     web_parser.add_argument(
         "--no-mcp", action="store_false", dest="mcp",

@@ -53,10 +53,13 @@ STATUS_DOT = {"FINISHED": "var(--ok)", "RUNNING": "var(--acc)", "SCHEDULED": "va
 GROUP_BY = (("group", "Group"), ("dataset", "Dataset"), ("tag", "Tag"), ("none", "Nothing"))
 # Order inside each group: keys from core/home_config.py, labels shown.
 SORT_BY = ((hc.SORT_OPENED, "Last opened"), (hc.SORT_CREATED, "Newest created"), (hc.SORT_NAME, "Name"))
-QUICK = (("pinned", "Pinned"), ("week", "This week"), ("download", "To download"))
+# Order of the groups themselves: keys from core/home_config.py, labels shown.
+GROUP_SORT_BY = ((hc.GROUP_SORT_CREATED, "Creation order"), (hc.GROUP_SORT_ACTIVITY, "Last activity"),
+                 (hc.GROUP_SORT_NAME, "Name"))
+QUICK = (("pinned", "Pinned"), ("week", "This week"))
 DOWNLOAD_STATE = {
     wss.DOWNLOAD_ALL: ("var(--ok)", "On disk"),
-    wss.DOWNLOAD_PARTIAL: ("var(--warn-dot)", "To download"),
+    wss.DOWNLOAD_PARTIAL: ("var(--warn-dot)", "Partly downloaded"),
     wss.DOWNLOAD_NONE: ("var(--ghost)", "Not downloaded"),
     wss.DOWNLOAD_LOCAL: ("var(--ghost)", "Local files"),
 }
@@ -93,6 +96,35 @@ def _natural(text: str) -> list:
     """A sort key that puts "run 2" before "run 10", case ignored."""
     return [(0, int(part), "") if part.isdigit() else (1, 0, part)
             for part in re.split(r"(\d+)", text.casefold()) if part]
+
+
+def _seconds(stamp) -> float:
+    """An ISO date as a number to sort on; -inf for none."""
+    try:
+        t = datetime.fromisoformat(str(stamp or "").replace("Z", "+00:00"))
+    except ValueError:
+        return float("-inf")
+    return (t if t.tzinfo is not None else t.astimezone()).timestamp()
+
+
+def order_groups(groups: list, sort: str, last_opened) -> list:
+    """Home's groups (the tuples of HomeView._groups, in their own order)
+    in the order `sort` says. "created" keeps a board's order -- its
+    groups are appended as they are made -- and puts groups by dataset or
+    tag in the order of their oldest workspace; "activity" puts first the
+    group whose workspace was opened or changed last; a group with no
+    workspace goes last either way."""
+    if sort == hc.GROUP_SORT_NAME:
+        return sorted(groups, key=lambda g: _natural(g[1]))
+    if sort == hc.GROUP_SORT_ACTIVITY:
+        def latest(g) -> float:
+            return max((max(_seconds(last_opened(w.id)), _seconds(w.updated_at)) for w in g[3]),
+                       default=float("-inf"))
+        return sorted(groups, key=latest, reverse=True)
+    if groups and groups[0][5]:
+        return list(groups)
+    return sorted(groups, key=lambda g: min((_seconds(w.created_at or w.updated_at) for w in g[3]),
+                                            default=float("inf")))
 
 
 def _mb(mb) -> str:
@@ -175,7 +207,7 @@ class HomeView(View):
             wait = self._last_mark + REDRAW_S - time.monotonic()
             if wait <= 0:
                 self._last_mark = time.monotonic()
-                self.s.mark("home")
+                self.s.mark("home", "chrome")
                 return
             if self._mark_timer is None:
                 def fire():
@@ -183,7 +215,7 @@ class HomeView(View):
                         self._mark_timer = None
                         self._last_mark = time.monotonic()
                     if self.s.mode == "home":
-                        self.s.mark("home")
+                        self.s.mark("home", "chrome")
                 self._mark_timer = threading.Timer(wait, fire)
                 self._mark_timer.daemon = True
                 self._mark_timer.start()
@@ -259,8 +291,6 @@ class HomeView(View):
                     return False
             except ValueError:
                 return False
-        if "download" in self.quick and self.index.info_of(w).summary.state not in (wss.DOWNLOAD_PARTIAL, wss.DOWNLOAD_NONE):
-            return False
         return True
 
     def _groups(self) -> list:
@@ -271,7 +301,7 @@ class HomeView(View):
             for index, (column, items) in enumerate(bd.layout(board, self.workspaces)):
                 out.append((column["id"], column["name"], workspace_color(column["id"]),
                             self._sorted([w for w in items if self._matches(w)]), len(items), True))
-            return out
+            return order_groups(out, self.hub.config.group_sort, self.index.last_opened)
         buckets: dict = {}
         for w in self.workspaces:
             if not self._matches(w):
@@ -284,8 +314,9 @@ class HomeView(View):
                 keys = ["All workspaces"]
             for k in keys:
                 buckets.setdefault(k, []).append(w)
-        return [(f"{self.group_by}:{k}", k, workspace_color(k), self._sorted(items), len(items), False)
-                for k, items in sorted(buckets.items(), key=lambda kv: kv[0].lower())]
+        out = [(f"{self.group_by}:{k}", k, workspace_color(k), self._sorted(items), len(items), False)
+               for k, items in sorted(buckets.items(), key=lambda kv: kv[0].lower())]
+        return order_groups(out, self.hub.config.group_sort, self.index.last_opened)
 
     @property
     def sort_by(self) -> str:
@@ -299,7 +330,7 @@ class HomeView(View):
         return str(self.index.last_opened(w.id) or w.updated_at or "")
 
     def _sorted(self, items: list) -> list:
-        """The workspaces of one group in the order Home's "Sort" says:
+        """The workspaces of one group in the order Home's "Workspaces" order says:
         newest first by the last column's date, or by name. A workspace with
         no date (made by an older Lookin) goes last."""
         if self.sort_by == hc.SORT_NAME:
@@ -323,8 +354,8 @@ class HomeView(View):
                    f'{h.text_input(self.ws_filter, input_=self.i("ws_filter"), type_="search", placeholder="Filter…", width="180px")}'
                    f'{chips}<span class="sp"></span>'
                    f'{h.select(GROUP_BY, self.group_by, change=self.c("group_by"), label="Group by")}'
-                   f'{h.select(SORT_BY, self.sort_by, change=self.c("sort_by"), label="Sort")}'
-                   f'{self._cache_chip()}'
+                   f'{h.select(GROUP_SORT_BY, self.hub.config.group_sort, change=self.c("group_sort"), label="Groups")}'
+                   f'{h.select(SORT_BY, self.sort_by, change=self.c("sort_by"), label="Workspaces")}'
                    f'{h.button("Collapse all", act_attr=self.a("collapse_all"), small=True)}'
                    f'{h.button("Expand all", act_attr=self.a("expand_all"), small=True)}'
                    f'{h.button("New group", act_attr=self.a("new_group"), small=True, icon_name="plus") if self.group_by == "group" else ""}'
@@ -654,21 +685,33 @@ class HomeView(View):
         self.collapsed = set()
         self.refresh()
 
-    def _cache_chip(self) -> str:
+    def cache_chip(self) -> str:
+        """The top bar's chip: memory and disk the caches hold, of their
+        limits. Opens the Caches dialog."""
         st = fc.FileCache.get().stats()
-        if not st["budget_mb"]:
-            return h.button("Cache off", act_attr=self.a("file_cache"), small=True, cls="chip",
-                            title="Files are read again every time a workspace is loaded. Click to set a cache, "
-                                  "or to limit the disk the MLflow downloads take.")
-        tip = (f"Files read last, kept in memory so that going back to a workspace does not read them again: "
-               f"{st['files']} file(s), {st['used_mb']:,.0f} of {st['budget_mb']:,} MB. "
-               f"{st['hits']} read(s) served from memory, {st['saved_s']:,.0f}s of reading saved. "
-               f"Click to change it, or to limit the disk the MLflow downloads take.")
-        return (f'<button type="button" class="chip"{self.a("file_cache")} title="{h.e(tip)}">'
-                f'{h.icon("save", 12)}Cache {_mb(st["used_mb"])} / {_mb(st["budget_mb"])}</button>')
+        disk = mlflow_cache.usage(max_age=10)
+        limit = disk["limit_gb"]
+        ram = f'RAM {_mb(st["used_mb"])} / {_mb(st["budget_mb"])}' if st["budget_mb"] else "RAM off"
+        drive = (f'Disk {h.human_size(disk["bytes"])} / {_gb(limit)}' if limit is not None
+                 else f'Disk {h.human_size(disk["bytes"])}')
+        tip = ((f"Memory: the files read last, kept so that going back to a workspace does not read them again -- "
+                f"{st['files']} file(s), {st['used_mb']:,.0f} of {st['budget_mb']:,} MB, "
+                f"{st['hits']} read(s) served from memory, {st['saved_s']:,.0f}s of reading saved."
+                if st["budget_mb"] else "Memory: off, files are read again every time a workspace is loaded.")
+               + f"\nDisk: the files downloaded from MLflow -- {disk['runs']} run(s), {h.human_size(disk['bytes'])}"
+               + (f" of {_gb(limit)}." if limit is not None else ", no limit.")
+               + "\nClick to change either.")
+        over = limit is not None and disk["bytes"] > limit * mlflow_cache.GB
+        return (f'<button type="button" class="chip{" off" if not st["budget_mb"] else ""}"{self.a("file_cache")} '
+                f'title="{h.e(tip)}">{h.icon("save", 12)}{h.e(ram)} · '
+                f'<span{" class=c-warn" if over else ""}>{h.e(drive)}</span></button>')
 
     def on_file_cache(self, **_):
         self.s.open_dialog(FileCacheDialog(self))
+
+    def on_group_sort(self, value: str = "", **_):
+        self.hub.config.set_group_sort(value)
+        self.refresh()
 
     def on_sort_by(self, value: str = "", **_):
         self.hub.config.set_workspace_sort(value)
@@ -1366,6 +1409,7 @@ class FileCacheDialog(Dialog):
         mlflow_cache.trim_in_background()
         self.close()
         self.home.refresh()
+        self.home.s.mark("chrome")
 
     def _refuse(self, message: str) -> None:
         self.error = message
@@ -1376,3 +1420,4 @@ class FileCacheDialog(Dialog):
         self.home.s.toast("The file cache is empty.", "neutral")
         self.refresh()
         self.home.refresh()
+        self.home.s.mark("chrome")

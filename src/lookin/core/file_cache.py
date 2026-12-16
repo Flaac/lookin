@@ -44,7 +44,7 @@ import pandas as pd
 
 MB = 1024 * 1024
 # Default budget: this, or a quarter of the machine's memory if that is less.
-DEFAULT_MB = 5120
+DEFAULT_MB = 10240
 
 
 # True while the code running only borrows from the cache (see borrowing).
